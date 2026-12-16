@@ -477,14 +477,20 @@ if args.run_uq:
                 save_figure(fig, "posteriors", filename)
                 plt.show()
         
-                # Trace plot in sampling coordinates
-                retained_draw = np.arange(trace.size)
+                # Trace plot in original parameter units
+                retained_draw = np.arange(plotted_trace.size)
+                
                 fig, ax = plt.subplots(figsize=(4, 4))
-                ax.plot(retained_draw, trace, "k")
+                ax.plot(retained_draw, plotted_trace, "k")
                 ax.set_xlabel("Retained draw")
                 ax.set_ylabel(label)
-        
-                save_plot_data("traces/data", filename, retained_draw=retained_draw, mcmc_iteration=burn_in + thinning * retained_draw, trace=trace)
+                
+                formatter = ScalarFormatter(useMathText=True)
+                formatter.set_scientific(True)
+                formatter.set_powerlimits((-2, 2))
+                ax.yaxis.set_major_formatter(formatter)
+                
+                save_plot_data("traces/data", filename, retained_draw=retained_draw, mcmc_iteration=burn_in + thinning * retained_draw, trace=plotted_trace)
                 save_figure(fig, "traces", filename)
                 plt.show()
         
