@@ -88,8 +88,6 @@ if __name__ == "__main__":
                         help="One or more space-separated subject RIDs.")
     parser.add_argument("--BIO_user", nargs="+", type=int, choices=[0, 1, 2],
                         help="0 amyloid, 1 tau, 2 neurodegeneration (default 2).")
-    parser.add_argument("--run_like", action="store_true",
-                    help="Run profile likelihood analysis")
     parser.add_argument("--run_uq", action="store_true",
                         help="Run uncertainty quantification analysis")
     args = parser.parse_args()
@@ -116,6 +114,8 @@ m.scale = True
 from data import *
 uq_params = load_uq_params()
 all_data["uq_params"] = uq_params 
+
+from identifiability import *
 
 # parameters have been scaled to (0,1)
 bnds = np.array(((0,1), (0,1), (0,1), 
@@ -231,28 +231,6 @@ def MALA(num_samples, burn_in, epsilon, S, biomarker, data, bnds, param_num,
 figures_dir = Path("figures_loglog")
 for folder in ("autocorrelations", "posteriors", "traces", "uncertainties"):
     (figures_dir / folder).mkdir(parents=True, exist_ok=True)
-
-def save_figure(fig, folder, filename):
-    for ax in fig.axes:
-        ax.xaxis.label.set_fontsize(18)
-        ax.yaxis.label.set_fontsize(18)
-        ax.title.set_fontsize(18)
-        ax.tick_params(axis="both", labelsize=16)
-        ax.xaxis.get_offset_text().set_fontsize(16)
-        ax.yaxis.get_offset_text().set_fontsize(16)
-
-        legend = ax.get_legend()
-        if legend is not None:
-            for text in legend.get_texts():
-                text.set_fontsize(13)
-
-    fig.tight_layout()
-    fig.savefig(figures_dir / folder / filename, format="pdf", dpi=300)
-    
-def save_plot_data(folder, filename, **arrays):
-    path = (figures_dir / folder / filename).with_suffix(".npz")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(path, **arrays)
 
 RID_iden = uq_params.index.to_numpy()
 
@@ -575,59 +553,6 @@ if args.run_uq:
             intervals = (upper - lower)[visit_idx]
             print("AVERAGE CI ACROSS DATA PTS: ", np.mean(intervals))
             
-            ###################################
-            
-            # # UQ with perturbed non-identifiable params 
-            # # Sensitivity of the mean interval width to each fixed parameter
-            # n_trials = 10
-            # lower_perc, upper_perc = 0.5, 1.5
-            # fitted = opt_param_vals[bio].copy()
-            # sweep_values = {
-            #     0: np.linspace(lower_perc * fitted[0], upper_perc * fitted[0], n_trials),
-            #     # 1: np.linspace(lower_perc * fitted[1], upper_perc * fitted[1], n_trials),
-            #     2: np.linspace(lower_perc * fitted[2], upper_perc * fitted[2], n_trials),
-            #     # 2: np.linspace(0, 0.2, n_trials),
-            # }
-            # # sweep_values = {
-            # #     0: np.linspace(0, 1, n_trials),
-            # #     1: np.linspace(0, 1, n_trials),
-            # #     2: np.linspace(0, 1, n_trials),
-            # #     # 2: np.linspace(0, 0.2, n_trials),
-            # # }
-            # visit_idx = np.floor(age_data).astype(int)
-            # draws = np.unique(sampled_xs[:, 0])
-            # mean_widths = {}
-            # fig, axes = plt.subplots(1, 2, figsize=(6, 3), sharey=True)
-            # # fig, axes = plt.subplots(1, 1, figsize=(3, 3), sharey=True)
-            # # fig, axes = plt.subplots(1, 3, figsize=(9, 3), sharey=True)
-        
-            # for ax, (j, values) in zip(axes, sweep_values.items()):
-            #     mean_widths[j] = np.empty(len(values))
-            #     for trial, value in enumerate(values):
-            #         temp = fitted.copy()
-            #         temp[j] = value
-            #         at_visits = []
-            #         for draw in draws:
-            #             temp[1] = draw
-            #             if bio == 0:
-            #                 _, traj = m.plot_para_est_obj_A(temp, ab, aab)
-            #             elif bio == 1:
-            #                 _, traj = m.plot_para_est_obj_T(temp, para_A, pt, apt)
-            #             else:
-            #                 _, traj = m.plot_para_est_obj_N(temp, para_AT, nn, nnt)
-            #             # at_visits.append(traj[visit_idx]) # at data points
-            #             at_visits.append(traj[-1]) # at constraint only
-            #         width_at_each_visit = np.max(at_visits, axis=0) - np.min(at_visits, axis=0)
-            #         mean_widths[j][trial] = width_at_each_visit.mean()
-        
-            #     ax.plot(values, mean_widths[j], ".-", color=color)
-            #     ax.axvline(fitted[j], color="k", linestyle="--", label="Fitted value")
-            #     ax.set_xlabel(all_param_names[bio][j] + (" (scaled)" if j == 0 or bio == 0 else ""))
-        
-            # axes[0].set_ylabel("Mean interval width at observed ages")
-            # fig.suptitle(f"RID {rid} — {bio_name}")
-            # fig.tight_layout()
-            # plt.show()
             
         subject_time = perf_counter() - subject_start
         print(f"UQ time for RID {rid}: {subject_time:.2f} seconds "
@@ -637,31 +562,4 @@ if args.run_uq:
     print(f"TOTAL UQ TIME: {uq_time:.2f} seconds "
           f"({uq_time / 60:.2f} minutes, {uq_time / 3600:.2f} hours)")
         
-
-#%%
-
-###############################
-
-# logistic regressions
-# 0 - mean data
-# 1 - median data
-# 2 - standard dev data
-# 3 - range data
-# 4 - max data
-# 5 - min data
-# 6 - mean age
-# 7 - median age
-# 8 - standard dev age
-# 9 - range age
-# 10 - max age
-# 11 - min age
-# 12 - derivative
-
-# import analysis as analysis
-
-# # Run one analysis
-# fig = analysis.plot_identifiability_by_diagnosis(data, output_dir="figures")
-
-# # Or run all nine
-# results = analysis.run_post_analysis(data, output_dir="figures")
 
