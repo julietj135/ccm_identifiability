@@ -28,9 +28,6 @@ from time import perf_counter
 
 # IMPORT DATA
 from data import *
-# all_data = load_data(adnimerge_path="/project/bdoiron/juliet/ccm_sheets/ADNIMERGE.xlsx", 
-#                      pet_path="/project/bdoiron/juliet/ccm_sheets/UCBERKELEY_PET_CLEAN_ODE.xlsx",
-#                      training_path="/project/bdoiron/juliet/ccm_sheets/Parameters_PET_TRAIN_ICV.xlsx")
 all_data = load_data()
 
 

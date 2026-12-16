@@ -11,7 +11,7 @@ def load_uq_params(uq_path="sheets/UQ_hyperparameters.xlsx"):
     return pd.read_excel(uq_path, index_col="RID")
 
 def load_data(
-    adnimerge_path="/Users/julietjiang/Downloads/ADProjectFiles/AIM1/ADNIMERGE.xlsx",
+    adnimerge_path="../../AIM1/ADNIMERGE.xlsx",
     pet_path="../UCBERKELEY_PET_CLEAN_ODE.xlsx",
     training_path="../Parameters_PET_TRAIN_ICV.xlsx",
     hyperparams_path="sheets/Identifiability_Hyperparams_loosenbnds.xlsx",
