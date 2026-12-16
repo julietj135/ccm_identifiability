@@ -7,7 +7,7 @@ Created on Wed Dec 18 14:38:17 2024
 """
 
 '''
-Identifiability analysis and posterior distribution sampling
+Posterior distribution sampling
 '''
 
 ############ LOADING MODULES AND FUNCTIONS
