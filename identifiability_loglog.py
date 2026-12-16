@@ -500,10 +500,8 @@ if args.run_uq:
                 bars = acf_ax.patches
         
                 save_plot_data("autocorrelations/data", filename,
-                            lag=np.array([bar.get_x() + bar.get_width() / 2
-                                            for bar in bars]),
-                            autocorrelation=np.array([bar.get_height() for bar in bars]),
-                            raw_trace=raw_trace)
+                            lag=np.array([bar.get_x() + bar.get_width() / 2 for bar in bars]),
+                            autocorrelation=np.array([bar.get_height() for bar in bars]), raw_trace=raw_trace)
                 save_figure(acf_ax.figure, "autocorrelations", filename)
                 plt.show()
         
