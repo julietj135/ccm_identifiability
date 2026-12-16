@@ -118,7 +118,7 @@ all_data["uq_params"] = uq_params
 import identifiability
 from identifiability import save_figure, save_plot_data
 
-figures_dir = Path("figures_loglog_quadratic")
+figures_dir = Path("figures_loglog_poly")
 identifiability.figures_dir = figures_dir
 m.scale = True
 
@@ -141,9 +141,7 @@ def log_likelihood_MALA(x, biomarker, data, age_data, additional_params, lambda_
 
     return loglik/(-2)
 
-def logpost(x, biomarker, data, 
-            age_data, additional_params, 
-            param_num, optimal_vars, scale, bnds, df5, lambda_bio):
+def logpost(x, biomarker, data, age_data, additional_params, param_num, optimal_vars, scale, bnds, df5, lambda_bio):
     
     x = np.asarray(x, dtype=float).reshape(-1)
     center = optimal_vars[biomarker][param_num]
@@ -174,19 +172,20 @@ def model_coordinates(z, mask):
 
 
 def fit_transform(samples, S):
-    """Fit a two-dimensional triangular map using first-stage warmup only."""
     mu = samples.mean(axis=0)
     L = np.linalg.cholesky(S)
     w = np.linalg.solve(L, (samples - mu).T).T
-    design = np.column_stack((w[:, 0]**2, w[:, 0], np.ones(len(w))))
+    # Cubic fit
+    design = np.column_stack((w[:, 0]**3, w[:, 0]**2, w[:, 0], np.ones(len(w))))
     coef, _, rank, singular = np.linalg.lstsq(design, w[:, 1], rcond=None)
-    if rank < 3 or singular[-1] < 1e-8 * singular[0]:
+    if rank < 4 or singular[-1] < 1e-8 * singular[0]:
         return None
+
     return mu, L, coef
 
 
 def forward_transform(z, mu, L, coef):
-    """Model sampling coordinates z -> whitened w -> quadratic residual u."""
+    """Model sampling coordinates z -> whitened w -> poly residual u."""
     u = np.linalg.solve(L, (np.asarray(z) - mu).T).T
     u[..., 1] -= np.polyval(coef, u[..., 0])
     return u
@@ -223,7 +222,7 @@ def MALA(num_samples, burn_in, epsilon, S, biomarker, data, bnds, param_num,
         # Differentiate the complete transformed target, including the Jacobian.
         grad = np.zeros(p)
         for i in range(p):
-            h = 1e-5 if transform is not None or mask[i] else 1e-6
+            h = 1e-6
             step = np.zeros(p)
             step[i] = h
             plus, minus = target(v + step), target(v - step)
@@ -249,9 +248,7 @@ def MALA(num_samples, burn_in, epsilon, S, biomarker, data, bnds, param_num,
         if np.isfinite(new_lp):
             new_shift = drift(proposal, new_lp)
             reverse = state - proposal - new_shift
-            log_alpha = new_lp - lp + (
-                noise @ precision @ noise - reverse @ precision @ reverse
-            ) / (2 * sigma2)
+            log_alpha = new_lp - lp + (noise @ precision @ noise - reverse @ precision @ reverse) / (2 * sigma2)
             if np.log1p(-np.random.random()) < log_alpha:
                 state, lp, shift = proposal, new_lp, new_shift
                 if rn >= burn_in:
@@ -443,7 +440,7 @@ if __name__ == "__main__" and args.run_uq:
                         if transform is None:
                             print("Insufficient warmup variation. Continuing in log coordinates.")
                         else:
-                            print("Quadratic coefficients (a, b, c):", transform[2])
+                            print("Polynomial coefficients (a, b, c, d):", transform[2])
                             start = forward_transform(start, *transform)
                             # Initialize from mapped pilot draws. Re-estimate with
                             # fresh u draws only, never pooling z and u coordinates.
