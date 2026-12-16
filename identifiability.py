@@ -24,10 +24,13 @@ from tqdm import tqdm
 import random as r
 import arviz as az
 from pathlib import Path
+from time import perf_counter
 
 # IMPORT DATA
 from data import *
-all_data = load_data(adnimerge_path="/Users/julietjiang/Downloads/ADProjectFiles/AIM1/ADNIMERGE.xlsx")
+all_data = load_data(adnimerge_path="/project/bdoiron/juliet/ccm_sheets/ADNIMERGE.xlsx", 
+                     pet_path="/project/bdoiron/juliet/ccm_sheets/UCBERKELEY_PET_CLEAN_ODE.xlsx",
+                     training_path="/project/bdoiron/juliet/ccm_sheets/Parameters_PET_TRAIN_ICV.xlsx")
 
 
 # Source tables and parameter workbooks
@@ -726,8 +729,12 @@ def save_plot_data(folder, filename, **arrays):
 RID_iden = uq_params.index.to_numpy()
 
 if args.run_uq:
+    uq_start = perf_counter()
+    
     # for rid in RID_iden: 
     for rid in RID_user:
+        subject_start = perf_counter()
+        
         np.random.seed(42)
         print("WORKING ON SUBJECT:", rid)
         
@@ -1113,6 +1120,14 @@ if args.run_uq:
             # fig.suptitle(f"RID {rid} — {bio_name}")
             # fig.tight_layout()
             # plt.show()
+            
+            subject_time = perf_counter() - subject_start
+        print(f"UQ time for RID {rid}: {subject_time:.2f} seconds "
+              f"({subject_time / 60:.2f} minutes)")
+
+    uq_time = perf_counter() - uq_start
+    print(f"TOTAL UQ TIME: {uq_time:.2f} seconds "
+          f"({uq_time / 60:.2f} minutes, {uq_time / 3600:.2f} hours)")
         
 
 #%%
