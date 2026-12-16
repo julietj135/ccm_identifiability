@@ -216,7 +216,7 @@ all_param_names = [["KBETA","lambdaBETA","A_0"],["KPTAU",'lambdaPTAUBETA','lambd
 all_param_names = [[r'$K_{A_{\beta}}$',r'$\lambda_{A_{\beta}}$',r'$A_0$'],[r'$K_{\tau_{\rho}}$',r'$\lambda_{\tau_{\rho}A_{\beta}}$',r'$\lambda_{\tau_{\rho}}$'],[r'$K_N$',r'$\lambda_{N\tau_{\rho}}$',r'$\lambda_N$']]
 iterations = 30
 
-if args.run_like:
+if __name__ == "__main__" and args.run_like:
     for rid in RID_user:  # change for specific subject
         print(rid)
 
@@ -726,7 +726,7 @@ def save_plot_data(folder, filename, **arrays):
 
 RID_iden = uq_params.index.to_numpy()
 
-if args.run_uq:
+if __name__ == "__main__" and args.run_uq:
     uq_start = perf_counter()
     
     # for rid in RID_iden: 

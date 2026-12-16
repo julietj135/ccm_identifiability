@@ -115,7 +115,11 @@ from data import *
 uq_params = load_uq_params()
 all_data["uq_params"] = uq_params 
 
-from identifiability import *
+import identifiability
+from identifiability import save_figure, save_plot_data
+
+figures_dir = Path("figures_loglog")
+identifiability.figures_dir = figures_dir
 
 # parameters have been scaled to (0,1)
 bnds = np.array(((0,1), (0,1), (0,1), 
