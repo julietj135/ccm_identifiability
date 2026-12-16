@@ -1,4 +1,5 @@
 identifiability_cleaned_full.py
 figures/
 **/.DS_Store
+figures_loglog_quadratic/
 figures_loglog/
