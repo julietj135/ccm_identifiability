@@ -23,10 +23,11 @@ import math
 from tqdm import tqdm
 import random as r
 import arviz as az
+from pathlib import Path
 
 # IMPORT DATA
 from data import *
-all_data = load_data()
+all_data = load_data(adnimerge_path="/Users/julietjiang/Downloads/ADProjectFiles/AIM1/ADNIMERGE.xlsx")
 
 
 # Source tables and parameter workbooks
@@ -71,6 +72,25 @@ neuro_data = all_data["neuro_data"]
 cn_rid = all_data["cn_rid"]
 mci_rid = all_data["mci_rid"]
 ad_rid = all_data["ad_rid"]
+
+#%%
+
+import argparse
+
+RID_user = [680]
+BIO_user = [2]
+sampling_only = False
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Select subjects and biomarkers for joint MALA.")
+    parser.add_argument("--RID_user", nargs="+", type=int, metavar="RID",
+                        help="One or more space-separated subject RIDs.")
+    parser.add_argument("--BIO_user", nargs="+", type=int, choices=[0, 1, 2],
+                        help="0 amyloid, 1 tau, 2 neurodegeneration (default 2).")
+    args = parser.parse_args()
+    sampling_only = args.RID_user is not None or args.BIO_user is not None
+    RID_user = args.RID_user or RID_user
+    BIO_user = args.BIO_user or BIO_user
 
 #%%
 
@@ -534,7 +554,8 @@ def logpost(x, biomarker, data,
 
 def loglik_approxgrad(x, biomarker, data, age_data, optimal_vars, param_num, additional_params, lambda_bio):
     grad = np.zeros((len(x),1))
-    eps = np.array([1e-14,1e-14,1e-14])
+    # eps = np.array([1e-14,1e-14,1e-14])
+    eps = np.array([1e-6,1e-6,1e-6])
     for i, j in zip(np.arange(len(x)), param_num):
         x_plus, x_minus = optimal_vars[biomarker].copy(), optimal_vars[biomarker].copy()
         for k, l in zip(np.arange(len(x)), param_num):
@@ -555,11 +576,16 @@ def lgradient(x, biomarker, data,
     loglik_gr = loglik_approxgrad(x, biomarker, data, age_data, optimal_vars, param_num, additional_params, lambda_bio)
     
     ##### Gaussian prior
-    sigma = np.eye(len(x))*0.1
+    sigma = np.eye(len(x))*scale
     center = np.array(optimal_vars[biomarker][param_num]).reshape(-1,1)
     prior_gr = -np.matmul(np.linalg.inv(sigma),(x-center))
     
-    return loglik_gr + prior_gr
+    ##### Truncated gradient (Atchadé 2006, Eq. 2.1)
+    grad = loglik_gr + prior_gr
+    delta = 1000  # Maximum gradient norm
+    grad = grad * delta / max(delta, np.linalg.norm(grad))
+    
+    return grad
 
 def MALA(num_samples, burn_in, epsilon, S,
          biomarker, data, bnds, param_num,
@@ -667,16 +693,41 @@ def MALA_continue(num_samples, counts, epsilon, S,
 
     return out[out != 0], counts
 
-np.random.seed(42)
+figures_dir = Path("figures")
+for folder in ("autocorrelations", "posteriors", "traces", "uncertainties"):
+    (figures_dir / folder).mkdir(parents=True, exist_ok=True)
+
+def save_figure(fig, folder, filename):
+    for ax in fig.axes:
+        ax.xaxis.label.set_fontsize(18)
+        ax.yaxis.label.set_fontsize(18)
+        ax.title.set_fontsize(18)
+        ax.tick_params(axis="both", labelsize=16)
+        ax.xaxis.get_offset_text().set_fontsize(16)
+        ax.yaxis.get_offset_text().set_fontsize(16)
+
+        legend = ax.get_legend()
+        if legend is not None:
+            for text in legend.get_texts():
+                text.set_fontsize(13)
+
+    fig.tight_layout()
+    fig.savefig(figures_dir / folder / filename, format="pdf", dpi=300)
     
-for rid in [4272]: 
-    print(rid)
+def save_plot_data(folder, filename, **arrays):
+    path = (figures_dir / folder / filename).with_suffix(".npz")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(path, **arrays)
+
+RID_iden = uq_params.index.to_numpy()
+    
+# for rid in RID_iden: 
+for rid in RID_user:
+    np.random.seed(42)
+    print("WORKING ON SUBJECT:", rid)
     
     subject = subjects[rid]
     
-    # CHANGE ME, which biomarker
-    bio = 1
-
     # Visit-level metadata
     PID = subject["PID"]
     PID_indexes = subject["PID_indexes"]
@@ -715,295 +766,348 @@ for rid in [4272]:
     opt_param_vals = np.array([para_A,para_T,para_N])
     all_param_names = np.array(all_param_names)
     
-    if bio == 0:
-        data = ab
-        age_data = aab
-        extra = None
-        color = "red"
-        bio_name = "Amyloid beta"
-        param_name = "A"
-    elif bio == 1:
-        data = pt
-        age_data = apt
-        extra = opt_param_vals[0]
-        color = "blue"
-        bio_name = "Phosphorylated Tau"
-        param_name = "T"
-    else:
-        data = nn
-        age_data = nnt
-        extra = np.concatenate([opt_param_vals[0],opt_param_vals[1]])
-        color = "orange"
-        bio_name = "Neurodegeneration"
-        param_name = "N"
-        
-    row = uq_params.loc[rid]
-
-    sampling_cols = [f"{param_name}_{key}" for key in ("num_samples", "thinning", "burn_in", "switching")]
-    num_samples, thinning, burn_in, switching = row[sampling_cols].to_numpy(dtype=int)
-    
-    epsilon_cols = [f"epsilon_{param_name}{i}" for i in range(3)]
-    bio_epsilon = row[epsilon_cols].to_numpy(dtype=float)
-    para = np.flatnonzero(bio_epsilon)
-    epsilons = bio_epsilon[para]
-        
-    def plot():
-        fig, axs = plt.subplots(nrows=1, ncols=1, figsize=(5,5))
-        num=0
-
-        t, a_traj = m.plot_para_est_obj_A(para_A, ab, aab)
-        t, t_traj = m.plot_para_est_obj_T(para_T, para_A, pt, apt)
-        t, n_traj = m.plot_para_est_obj_N(para_N, para_AT, nn, nnt)
-        # ax = axs[num]
-        ax = axs
-        ax.plot(aab, ab, '.r', label="abeta")
-        ax.plot(apt, pt, '.b', label="tau")
-        ax.plot(nnt, nn, '.y', label="neurodegen")
-        ax.plot(t, a_traj, '-r')
-        ax.plot(t, t_traj, '-b')
-        ax.plot(t, n_traj, '-y')
-        ax.set_title(rid)
-        
-    plot()
-        
-    ##############################
-    
-    MALA_ = True
-    
-    # RUN MCMC
-    print("total samples, thinning, burnin, switching")
-    print(num_samples, thinning, burn_in, switching)
-    num_samples = 10000
-    thinning = 5
-    burn_in = 1000
-    p = len(para)
-    scale = 0.1
-    
-    if MALA_:
-        initial = opt_param_vals[bio][para].copy()
-        
-        print('Starting MCMC on {}'.format(all_param_names[bio][para]))
-        print("epsilon: ", epsilons, "initial: ", initial)
-        print("bounds: ", bnds[bio*3+para])
-        print("DATA: ", data, age_data)
-        
-        
-        # FULL MCMC
-        epsilon = 1.0
-        S = np.diag(epsilons ** 2)
-        
-        S = np.array([[0.01912414, 0.01983574],
-               [0.01983574, 0.02086928]])
-        
-        full_MCMC, accepted = MALA(
-            num_samples, 0, epsilon, S,
-            bio, data, bnds[3 * bio + para], para,
-            age_data, extra, opt_param_vals, scale, initial, p, df5, lambdas[bio],
-        )
-        
-        print("Sampled parameter indices:", para)
-        print("Joint acceptance rate:", accepted / num_samples)
-        
-        
-        print("Shape of MCMC stack: ", MCMC.shape)
-        
-        for i, j in enumerate(para):
-            name = all_param_names[bio][j]
-            trace = full_MCMC[burn_in:, i]
-            ess = float(az.ess(trace[None, :], method="mean"))
-            print(f"{name}: ESS = {ess:.1f}, autocorrelation time = {trace.size / ess:.1f}")
-        
-        print("Acceptance rate:", accepted / num_samples)
-        
-        
-    for i, j in zip(np.arange(len(para)), para):
-        trace = full_MCMC[burn_in::thinning, i]
-
-        plt.figure(figsize=(4, 4))
-        if bio == 0 and j == 2:
-            plt.hist(np.exp(trace * 33.4 - 35), bins=15, density=True, alpha=0.75)
-            plt.axvline(x=math.exp(opt_param_vals[bio][j] * 33.4 - 35),
-                        color='k', linestyle="--", linewidth=2, label='Optimized Parameter')
-        elif j == 0:
-            plt.hist(trace * 10, bins=15, density=True, alpha=0.75)
-            plt.axvline(x=opt_param_vals[bio][j] * 10,
-                        color='k', linestyle="--", linewidth=2, label='Optimized Parameter')
+    # CHANGE ME, which biomarker
+    # for bio in [0,1,2]:
+    for bio in BIO_user:
+        if bio == 0:
+            data = ab
+            age_data = aab
+            extra = None
+            color = "red"
+            bio_name = "Amyloid beta"
+            param_name = "A"
+        elif bio == 1:
+            data = pt
+            age_data = apt
+            extra = opt_param_vals[0]
+            color = "blue"
+            bio_name = "Phosphorylated Tau"
+            param_name = "T"
         else:
-            plt.hist(trace, bins=15, density=True, alpha=0.75)
-            plt.axvline(x=opt_param_vals[bio][j],
-                        color='k', linestyle="--", linewidth=2, label='Optimized Parameter')
+            data = nn
+            age_data = nnt
+            extra = np.concatenate([opt_param_vals[0],opt_param_vals[1]])
+            color = "orange"
+            bio_name = "Neurodegeneration"
+            param_name = "N"
         
-        # plt.hist(MCMC[0,...,i][::thinning], bins=15, density=True, alpha=0.75)
-        # plt.axvline(x=opt_param_vals[bio][j], color='k', linestyle="--", linewidth=2, label='Optimized Parameter')
+        print("BIOMARKER: ", bio_name)
+        print("=============================================")
+        print("=============================================")
         
-        plt.xlabel('{}'.format(all_param_names[bio][j]))
-        # plt.gca().xaxis.set_major_formatter(FormatStrFormatter('%.3f'))
-        ax = plt.gca()
-        formatter = ScalarFormatter(useMathText=True)
-        formatter.set_scientific(True)
-        formatter.set_powerlimits((-2, 2))  # force scientific notation outside this range
-        ax.xaxis.set_major_formatter(formatter)
+        row = uq_params.loc[rid]
+    
+        sampling_cols = [f"{param_name}_{key}" for key in ("num_samples", "thinning", "burn_in", "batch")]
+        num_samples, thinning, burn_in, batch_size = row[sampling_cols].to_numpy(dtype=int)
         
-        # for figures on illustrator
-        plt.xlabel('{}'.format(all_param_names[bio][j]),fontsize=16)
-        ax.tick_params(axis='both', labelsize=16)
-        ax.xaxis.get_offset_text().set_fontsize(16)
-        ax.yaxis.get_offset_text().set_fontsize(16)
-        plt.tight_layout()
+        epsilon_cols = [f"epsilon_{param_name}{i}" for i in range(3)]
+        bio_epsilon = row[epsilon_cols].to_numpy(dtype=float)
+        para = np.flatnonzero(bio_epsilon)
+        epsilons = bio_epsilon[para]
         
-        # plt.savefig("posteriors/{}_{}_{}.pdf".format(rid,bio_name[0],j))
-        plt.show()
-     
-        # plot trace in the second figure
-        plt.figure(figsize=(4,4))
-        plt.plot(full_MCMC[...,i][burn_in::thinning],'k')
-        plt.xlabel('{}'.format(all_param_names[bio][j]))
-        plt.ylabel("trace")
-        plt.show()
+        expected = [figures_dir / folder / f"{rid}_{param_name}_{j}.{ext}" for j in para for folder in ("posteriors", "traces", "autocorrelations") for ext in ("pdf",)]
+        expected.extend(figures_dir / "uncertainties" / f"{rid}_{param_name}.{ext}" for ext in ("pdf",))
         
-        raw_trace = full_MCMC[burn_in:, i]
-        trace = raw_trace[::thinning]  # histogram and trace plot
+        # Check if all figures and files exist already, if so then skip
+        # if all(path.is_file() and path.stat().st_size > 0 for path in expected):
+        #     print(f"Skipping {rid} {param_name}: all figures and plot data exist.")
+        #     continue
+            
+        def plot():
+            fig, axs = plt.subplots(nrows=1, ncols=1, figsize=(5,5))
+            num=0
+    
+            t, a_traj = m.plot_para_est_obj_A(para_A, ab, aab)
+            t, t_traj = m.plot_para_est_obj_T(para_T, para_A, pt, apt)
+            t, n_traj = m.plot_para_est_obj_N(para_N, para_AT, nn, nnt)
+            ax = axs
+            ax.plot(aab, ab, '.r', label="abeta")
+            ax.plot(apt, pt, '.b', label="tau")
+            ax.plot(nnt, nn, '.y', label="neurodegen")
+            ax.plot(t, a_traj, '-r')
+            ax.plot(t, t_traj, '-b')
+            ax.plot(t, n_traj, '-y')
+            ax.set_title(rid)
+            
+        plot()
+            
+        ##############################
         
-        # In the trace figure
-        plt.plot(trace, 'k')
-        plt.xlabel("Retained draw")
-        plt.ylabel(all_param_names[bio][j])
+        MALA_ = True
         
-        # In the autocorrelation figure
-        autocorrplot(raw_trace[None, :], max_lag=100, varnames=[all_param_names[bio][j]])
+        # RUN MCMC
+        print("total samples, thinning, burnin, warm-up batch size")
+        print(num_samples, thinning, burn_in, batch_size)
+        p = len(para)
+        scale = 0.1 # scale used for prior
         
-        # MC propagation of uncertainty
-        sampled_xs = full_MCMC[burn_in::thinning]  # (draws, parameters)
-
-        lower_bound, upper_bound = np.percentile(sampled_xs, [2.5, 97.5], axis=0)
-        keep = np.all((sampled_xs >= lower_bound) & (sampled_xs <= upper_bound), axis=1)
-        sampled_xs = sampled_xs[keep]
+        # If no parameters are identifiable, move on to next subject
+        if p == 0:
+            print("NO IDENTIFIABLE PARAMETERS, SKIPPING TO NEXT SUBJECT")
+            continue
+        
+        if MALA_:
+            initial = opt_param_vals[bio][para].copy()
+            bounds = bnds[3 * bio + para]
+            p = len(para)
+        
+            print("Starting joint MALA on", all_param_names[bio][para])
+            print("Initial:", initial)
+            print("Epsilons:", epsilons)
+            print("Bounds:", bounds)
+            print("Data:", data, age_data)
+            print("==============================")
+        
+            def run_mala(n, epsilon, S, start):
+                return MALA(
+                    n, 0, epsilon, S,
+                    bio, data, bounds, para,
+                    age_data, extra, opt_param_vals, scale, start, p, df5, lambdas[bio],
+                )
+        
+            # # 1. Estimate the covariance from a short joint pilot.
+            # pilot_S = np.diag(epsilons ** 2)
+            # pilot, pilot_accepted = run_mala(num_samples, 1.0, pilot_S, initial)
+        
+            # # Drop the first *burn_in* pilot draws. Keep repeated states from rejected moves.
+            # # The small diagonal term keeps S invertible even if the pilot barely moves.
+            # S = np.atleast_2d(np.cov(pilot[burn_in:], rowvar=False)) + 0.001 * pilot_S
+        
+            # # 2. Tune the scalar multiplier with the estimated S held fixed.
+            # epsilon = 1.0
+            # start = pilot[-1].copy()
+            # # batch_size = 300
+            # target_acceptance = 0.574 # optimal for MALA
+        
+            # for batch in range(10):
+            #     warmup, accepted = run_mala(batch_size, epsilon, S, start)
+            #     start = warmup[-1].copy()
+            #     rate = accepted / batch_size
+            #     # Robbins–Monro stochastic approximation (or adaptive MCMC scaling) 
+            #     epsilon *= np.exp((rate - target_acceptance) / np.sqrt(batch + 1))
+            #     print(batch, rate, epsilon)
+        
+            # print("Pilot acceptance:", pilot_accepted / len(pilot))
+            # print("Estimated S:\n", S)
+            # print("Tuned epsilon:", epsilon)
+            # print("Proposal SD per parameter:", epsilon * np.sqrt(np.diag(S)))
+            # print("==============================")
+        
+            # # 3. Freeze both S and epsilon for production.
+            # full_MCMC, accepted = run_mala(num_samples, epsilon, S, start)
+            
+            # 1. Initialize covariance and step size
+            pilot_S = np.diag(epsilons ** 2)
+            S = pilot_S.copy()
+            epsilon = 1.0
+            start = initial.copy()
+            target_acceptance = 0.574
+            pilot = []
+            
+            # 2. Adapt both S and epsilon every batch
+            for batch in range(30):
+            
+                warmup, accepted = run_mala(batch_size, epsilon, S, start)
+                start = warmup[-1].copy()
+                rate = accepted / batch_size
+            
+                # Update covariance using all accumulated warmup samples
+                pilot.append(warmup)
+                S = np.atleast_2d(np.cov(np.vstack(pilot), rowvar=False))
+                S += 0.001 * pilot_S
+            
+                # Robbins-Monro update with diminishing adaptation
+                gamma = 1 / (batch + 1)**0.6
+                epsilon *= np.exp(gamma * (rate - target_acceptance))
+            
+                print("Batch:", batch + 1,
+                      "Acceptance:", round(rate, 4),
+                      "Epsilon:", round(epsilon, 6))
+            
+            print("Estimated S:\n", S)
+            print("Tuned epsilon:", epsilon)
+            print("Proposal SD per parameter:", epsilon * np.sqrt(np.diag(S)))
+            
+            # 3. Freeze both for production
+            full_MCMC, accepted = run_mala(num_samples, epsilon, S, start)
+            
+        
+            print("Sampled parameter indices:", para)
+            print("Shape of joint chain:", full_MCMC.shape)
+            print("Joint acceptance rate:", accepted / len(full_MCMC))
+            print("==============================")
+            
+            for i, j in enumerate(para):
+                name = all_param_names[bio][j]
+                trace = full_MCMC[burn_in:, i]
+                ess = float(az.ess(trace[None, :], method="mean"))
+                print(f"{name}: ESS = {ess:.1f}, autocorrelation time = {trace.size / ess:.1f}")
+                    
+            
+        for i, j in enumerate(para):
+            raw_trace = full_MCMC[burn_in:, i]
+            trace = raw_trace[::thinning]
+            filename = f"{rid}_{param_name}_{j}.pdf"
+            label = all_param_names[bio][j]
+    
+            # Posterior histogram in the original parameter units
+            if bio == 0 and j == 2:
+                plotted_trace = np.exp(trace * 33.4 - 35)
+                plotted_opt = np.exp(opt_param_vals[bio][j] * 33.4 - 35)
+            elif j == 0:
+                plotted_trace = trace * 10
+                plotted_opt = opt_param_vals[bio][j] * 10
+            else:
+                plotted_trace = trace
+                plotted_opt = opt_param_vals[bio][j]
+    
+            fig, ax = plt.subplots(figsize=(4, 4))
+            density, bin_edges, _ = ax.hist(plotted_trace, bins=15, density=True, alpha=0.75)
+            ax.axvline(plotted_opt, color="k", linestyle="--", linewidth=2, label="Optimized Parameter")
+            ax.set_xlabel(label)
+    
+            formatter = ScalarFormatter(useMathText=True)
+            formatter.set_scientific(True)
+            formatter.set_powerlimits((-2, 2))
+            ax.xaxis.set_major_formatter(formatter)
+    
+            save_plot_data("posteriors/data", filename, samples=plotted_trace, optimized=plotted_opt, density=density, bin_edges=bin_edges)
+            save_figure(fig, "posteriors", filename)
+            plt.show()
+    
+            # Trace plot in sampling coordinates
+            retained_draw = np.arange(trace.size)
+            fig, ax = plt.subplots(figsize=(4, 4))
+            ax.plot(retained_draw, trace, "k")
+            ax.set_xlabel("Retained draw")
+            ax.set_ylabel(label)
+    
+            save_plot_data("traces/data", filename, retained_draw=retained_draw, mcmc_iteration=burn_in + thinning * retained_draw, trace=trace)
+            save_figure(fig, "traces", filename)
+            plt.show()
+    
+            # Autocorrelation of the unthinned post-burn-in trace
+            acf_axes = autocorrplot(raw_trace[None, :], max_lag=100, varnames=[label])
+            acf_ax = np.asarray(acf_axes).flat[0]
+            bars = acf_ax.patches
+    
+            save_plot_data("autocorrelations/data", filename,
+                           lag=np.array([bar.get_x() + bar.get_width() / 2
+                                         for bar in bars]),
+                           autocorrelation=np.array([bar.get_height() for bar in bars]),
+                           raw_trace=raw_trace)
+            save_figure(acf_ax.figure, "autocorrelations", filename)
+            plt.show()
+    
+        # Joint propagation of uncertainty
+        joint_draws = full_MCMC[burn_in::thinning]
+        opt = opt_param_vals[bio]
+    
+        if bio == 0:
+            solve_traj = m.plot_para_est_obj_A
+            args = (ab, aab)
+        elif bio == 1:
+            solve_traj = m.plot_para_est_obj_T
+            args = (para_A, pt, apt)
+        else:
+            solve_traj = m.plot_para_est_obj_N
+            args = (para_AT, nn, nnt)
+    
+        t, opt_traj = solve_traj(opt, *args)
     
         solutions = []
-        for x in sampled_xs:
-            temp = opt_param_vals[bio].copy()
-            for i,j in enumerate(para):
-                temp[j] = x[i]
-            if bio == 0:
-                t, traj = plot_para_est_obj_A(temp, ab, aab, lambdas[bio])
-            elif bio == 1:
-                t, traj = plot_para_est_obj_T(temp, para_A, pt, apt, lambdas[bio])
-            else:
-                t, traj = plot_para_est_obj_N(temp, para_AT, nn, nnt, lambdas[bio])
+        for draw in joint_draws:
+            temp = opt.copy()
+            temp[para] = draw
+            _, traj = solve_traj(temp, *args)
             solutions.append(traj)
-            
-        # compute mean and confidence intervals
-        solutions = np.array(solutions)
-        mean_sol = np.mean(solutions, axis=0)
-        std_sol = np.std(solutions, axis=0)
+    
+        solutions = np.stack(solutions)  # (draws, ages)
+        lower, upper = np.percentile(solutions, [2.5, 97.5], axis=0)
+        idx = np.linspace(0, len(solutions) - 1, min(150, len(solutions)), dtype=int)
+    
+        fig, ax = plt.subplots(figsize=(4, 4))
+        ax.plot(t, solutions[idx].T, color=color, alpha=0.12, linewidth=0.7, rasterized=False, zorder=1)
+        ax.plot(t, lower, "--", color="gray", linewidth=1.2, label="95%, pointwise")
+        ax.plot(t, upper, "--", color="gray", linewidth=1.2)
+        ax.plot(t, opt_traj, color="black", linewidth=1.8, label="Optimized")
+        ax.scatter(age_data, data, color=color, marker="x", zorder=3, label="Data")
+        ax.set_xlabel("Age (years)")
+        ax.set_ylabel(bio_name)
+        ax.legend(loc="upper left", frameon=False)
+    
+        filename = f"{rid}_{param_name}.pdf"
+        save_plot_data("uncertainties/data", filename, age=t,
+                       joint_draws=joint_draws,
+                       parameter_indices=para,
+                       solutions=solutions,
+                       plotted_indices=idx,
+                       optimized_trajectory=opt_traj,
+                       lower_2p5=lower,
+                       upper_97p5=upper,
+                       observed_ages=age_data,
+                       observed_values=data)
+        save_figure(fig, "uncertainties", filename)
+        plt.show()
+    
+        # Average width of the pointwise 95% interval at observed ages
+        visit_idx = np.floor(age_data).astype(int)
+        intervals = (upper - lower)[visit_idx]
+        print("AVERAGE CI ACROSS DATA PTS: ", np.mean(intervals))
         
-        # plt.figure(figsize=(4,4))
-        # plt.plot(t, mean_sol, label="mean trajectory", color="k")
-        # plt.fill_between(t, np.min(solutions,axis=0), np.max(solutions,axis=0), color=color, alpha=0.3, label="95% Confidence Interval")
-        # plt.scatter(age_data, data, color=color, marker='x', label="biomarker data")
-        # plt.xlabel("age")
-        # plt.ylabel(bio_name)
-        # plt.legend()
+        ###################################
+        
+        # # UQ with perturbed non-identifiable params 
+        # # Sensitivity of the mean interval width to each fixed parameter
+        # n_trials = 10
+        # lower_perc, upper_perc = 0.5, 1.5
+        # fitted = opt_param_vals[bio].copy()
+        # sweep_values = {
+        #     0: np.linspace(lower_perc * fitted[0], upper_perc * fitted[0], n_trials),
+        #     # 1: np.linspace(lower_perc * fitted[1], upper_perc * fitted[1], n_trials),
+        #     2: np.linspace(lower_perc * fitted[2], upper_perc * fitted[2], n_trials),
+        #     # 2: np.linspace(0, 0.2, n_trials),
+        # }
+        # # sweep_values = {
+        # #     0: np.linspace(0, 1, n_trials),
+        # #     1: np.linspace(0, 1, n_trials),
+        # #     2: np.linspace(0, 1, n_trials),
+        # #     # 2: np.linspace(0, 0.2, n_trials),
+        # # }
+        # visit_idx = np.floor(age_data).astype(int)
+        # draws = np.unique(sampled_xs[:, 0])
+        # mean_widths = {}
+        # fig, axes = plt.subplots(1, 2, figsize=(6, 3), sharey=True)
+        # # fig, axes = plt.subplots(1, 1, figsize=(3, 3), sharey=True)
+        # # fig, axes = plt.subplots(1, 3, figsize=(9, 3), sharey=True)
+    
+        # for ax, (j, values) in zip(axes, sweep_values.items()):
+        #     mean_widths[j] = np.empty(len(values))
+        #     for trial, value in enumerate(values):
+        #         temp = fitted.copy()
+        #         temp[j] = value
+        #         at_visits = []
+        #         for draw in draws:
+        #             temp[1] = draw
+        #             if bio == 0:
+        #                 _, traj = m.plot_para_est_obj_A(temp, ab, aab)
+        #             elif bio == 1:
+        #                 _, traj = m.plot_para_est_obj_T(temp, para_A, pt, apt)
+        #             else:
+        #                 _, traj = m.plot_para_est_obj_N(temp, para_AT, nn, nnt)
+        #             # at_visits.append(traj[visit_idx]) # at data points
+        #             at_visits.append(traj[-1]) # at constraint only
+        #         width_at_each_visit = np.max(at_visits, axis=0) - np.min(at_visits, axis=0)
+        #         mean_widths[j][trial] = width_at_each_visit.mean()
+    
+        #     ax.plot(values, mean_widths[j], ".-", color=color)
+        #     ax.axvline(fitted[j], color="k", linestyle="--", label="Fitted value")
+        #     ax.set_xlabel(all_param_names[bio][j] + (" (scaled)" if j == 0 or bio == 0 else ""))
+    
+        # axes[0].set_ylabel("Mean interval width at observed ages")
+        # fig.suptitle(f"RID {rid} — {bio_name}")
+        # fig.tight_layout()
         # plt.show()
-
-    
-    # MC propagation of uncertainty, JOINT
-    joint_draws = full_MCMC[burn_in::thinning]
-    solutions = []
-    
-    for draw in joint_draws:
-        temp = opt_param_vals[bio].copy()
-        temp[para] = draw
-        if bio == 0:
-            t, traj = plot_para_est_obj_A(temp, ab, aab, lambdas[bio])
-        elif bio == 1:
-            t, traj = plot_para_est_obj_T(temp, para_A, pt, apt, lambdas[bio])
-        else:
-            t, traj = plot_para_est_obj_N(temp, para_AT, nn, nnt, lambdas[bio])
-        solutions.append(traj)
-    
-    solutions = np.stack(solutions)  # (draws, ages)
-    mean_sol = solutions.mean(axis=0)
-    lower, upper = np.percentile(solutions, [2.5, 97.5], axis=0)
-    
-    plt.figure(figsize=(4,4))
-    plt.plot(t, mean_sol, label="Mean Trajectory", color="k")
-    plt.fill_between(t, np.min(solutions,axis=0), np.max(solutions,axis=0), color=color, alpha=0.3, label="95% Confidence Interval")
-    plt.scatter(age_data, data, color=color, marker='x', label="Data")
-    plt.xlabel("Age (Years)")
-    plt.ylabel(bio_name)
-    plt.legend()
-    
-    ## for figures on illustrator
-    # plt.plot(t, mean_sol, label="Mean Trajectory", color="k", linewidth=2)
-    # plt.scatter(age_data, data, color=color, marker='x', label="Data", s=100)
-    # plt.xlabel("Age (Years)",fontsize=16)
-    # plt.ylabel(bio_name,fontsize=16)
-    # plt.xticks(fontsize=16)
-    # plt.yticks(fontsize=16)
-    # plt.tight_layout()
-    
-    # plt.savefig("uncertainties/{}_{}.pdf".format(rid,bio_name[0]))
-    plt.show()
-    
-    
-    # calculate average confidence interval across data points
-    intervals = np.max(solutions,axis=0)[np.floor(age_data).astype(int)] - np.min(solutions,axis=0)[np.floor(age_data).astype(int)] 
-    print("AVERAGE CI ACROSS DATA PTS: ", np.mean(intervals))
-    
-    ###################################
-    
-    # UQ with perturbed non-identifiable params 
-    # Sensitivity of the mean interval width to each fixed parameter
-    n_trials = 10
-    lower_perc, upper_perc = 0.5, 1.5
-    fitted = opt_param_vals[bio].copy()
-    sweep_values = {
-        0: np.linspace(lower_perc * fitted[0], upper_perc * fitted[0], n_trials),
-        # 1: np.linspace(lower_perc * fitted[1], upper_perc * fitted[1], n_trials),
-        2: np.linspace(lower_perc * fitted[2], upper_perc * fitted[2], n_trials),
-        # 2: np.linspace(0, 0.2, n_trials),
-    }
-    # sweep_values = {
-    #     0: np.linspace(0, 1, n_trials),
-    #     1: np.linspace(0, 1, n_trials),
-    #     2: np.linspace(0, 1, n_trials),
-    #     # 2: np.linspace(0, 0.2, n_trials),
-    # }
-    visit_idx = np.floor(age_data).astype(int)
-    draws = np.unique(sampled_xs[:, 0])
-    mean_widths = {}
-    fig, axes = plt.subplots(1, 2, figsize=(6, 3), sharey=True)
-    # fig, axes = plt.subplots(1, 1, figsize=(3, 3), sharey=True)
-    # fig, axes = plt.subplots(1, 3, figsize=(9, 3), sharey=True)
-
-    for ax, (j, values) in zip(axes, sweep_values.items()):
-        mean_widths[j] = np.empty(len(values))
-        for trial, value in enumerate(values):
-            temp = fitted.copy()
-            temp[j] = value
-            at_visits = []
-            for draw in draws:
-                temp[1] = draw
-                if bio == 0:
-                    _, traj = m.plot_para_est_obj_A(temp, ab, aab)
-                elif bio == 1:
-                    _, traj = m.plot_para_est_obj_T(temp, para_A, pt, apt)
-                else:
-                    _, traj = m.plot_para_est_obj_N(temp, para_AT, nn, nnt)
-                # at_visits.append(traj[visit_idx]) # at data points
-                at_visits.append(traj[-1]) # at constraint only
-            width_at_each_visit = np.max(at_visits, axis=0) - np.min(at_visits, axis=0)
-            mean_widths[j][trial] = width_at_each_visit.mean()
-
-        ax.plot(values, mean_widths[j], ".-", color=color)
-        ax.axvline(fitted[j], color="k", linestyle="--", label="Fitted value")
-        ax.set_xlabel(all_param_names[bio][j] + (" (scaled)" if j == 0 or bio == 0 else ""))
-
-    axes[0].set_ylabel("Mean interval width at observed ages")
-    fig.suptitle(f"RID {rid} — {bio_name}")
-    fig.tight_layout()
-    plt.show()
     
     
 
