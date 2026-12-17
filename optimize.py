@@ -133,7 +133,7 @@ def optimize_subject(rid, subject):
     # The analytical amyloid formula divides by A(0) and is singular at K = 0.
     bounds_A = np.array([[1e-10, 10],
                          [0, 1],
-                         [np.log(1e-20), np.log(0.2)]])
+                         [np.log(1e-30), np.log(0.2)]])
 
     def objective_A(x, ab, aab, abeta_lambda):
         params = x.copy()
@@ -145,7 +145,7 @@ def optimize_subject(rid, subject):
     for K in [1.1, 3, 5]:
         for rate in [0.025, 0.05, 0.1, 0.2]:
             A0 = K / (1 + (K - 1) * np.exp(100 * rate * K))
-            if 1e-20 <= A0 <= 0.2:
+            if 1e-30 <= A0 <= 0.2:
                 starts_A.append((K, rate, np.log(A0)))
     # Keep the existing ±50% randomized restarts
     starts_A += [None] * iterations
