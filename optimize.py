@@ -207,7 +207,8 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
 
 
 if __name__ == "__main__":
-    all_data = load_data(training_path="Parameters_PET_TRAIN_ICV_analytic.xlsx")
+    check_path = "Parameters_PET_TRAIN_ICV_analytic.xlsx"
+    all_data = load_data(training_path=check_path)
     subjects = all_data["subjects"]
     df4 = all_data["df4"].set_index("RID")
     
@@ -218,7 +219,7 @@ if __name__ == "__main__":
     (figures_dir / "model_fits" / "lambda_2000").mkdir(parents=True, exist_ok=True)
         
     # Load previously saved optimization results
-    previous = pd.read_excel(output).set_index("RID") if output.exists() else None
+    previous = pd.read_excel(Path(check_path)).set_index("RID") if output.exists() else None
     
     # Calculate rescaled measurement error
     sigma_A = all_data["sigma_A"]/(all_data["AB_upper"]-all_data["AB_lower"])
