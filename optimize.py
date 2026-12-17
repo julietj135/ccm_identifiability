@@ -11,9 +11,6 @@ import model as m
 from data import load_data
 import matplotlib.pyplot as plt
 
-import identifiability
-from identifiability import save_figure, save_plot_data
-
 import os
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
@@ -202,7 +199,7 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
     ax.tick_params(axis="both", labelsize=20)
     
     fig.tight_layout()
-    save_figure(fig, "model_fits", filename)
+    fig.savefig(Path("figures") / "model_fits" / filename, format="pdf", dpi=300)
     # plt.show()
     plt.close(fig)
             
@@ -219,7 +216,6 @@ if __name__ == "__main__":
     
     figures_dir = Path("figures")
     (figures_dir / "model_fits").mkdir(parents=True, exist_ok=True)
-    identifiability.figures_dir = figures_dir
         
     # Load previously saved optimization results
     previous = pd.read_excel(output).set_index("RID") if output.exists() else None
@@ -249,6 +245,9 @@ if __name__ == "__main__":
                     continue
 
                 lambdas = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
+                lambdas[0] = 1000
+                lambdas[1] = 1000
+                lambdas[2] = 2000
                 future = executor.submit(optimize_subject, rid, subjects[rid], measurement_errs, lambdas)
                 futures[future] = rid
 
@@ -281,19 +280,15 @@ if __name__ == "__main__":
             filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
         
             # Skip previously fitted subjects
-            if filename.is_file() and filename.stat().st_size > 0:
+            if (filename.is_file() and filename.stat().st_size > 0 and previous is not None and rid in previous.index and pd.notna(previous.loc[rid, "Tot"])):
                 print(f"[{i}/{len(RIDs)}] Skipping RID {rid}", flush=True)
-        
-                if previous is not None and rid in previous.index:
-                    rows.append([rid, *previous.loc[rid].tolist()])
-                else:
-                    rows.append([rid] + [np.nan] * (len(columns) - 1))
-        
                 continue
         
             try:
-                abeta_lambda, tau_lambda, neuro_lambda = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
-                abeta_lambda, tau_lambda, neuro_lambda = 1000, 1000, 1000
+                lambdas = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
+                lambdas[0] = 1000
+                lambdas[1] = 1000
+                lambdas[2] = 2000
                 row = optimize_subject(rid, subjects[rid], measurement_errs, lambdas)
             except (KeyError, ValueError, RuntimeError, FloatingPointError) as error:
                 print(f"RID {rid} failed: {error}", flush=True)
