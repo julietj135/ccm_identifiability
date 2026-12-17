@@ -31,6 +31,29 @@ def fit(objective, args, bounds, starts, epsilon, measurement_errs, rng=None):
     # def loss(x):
     #     value = objective(x, *args)
     #     return value if np.isfinite(value) and value >= 0 else 1e30
+    
+    def residuals(x):
+        if objective is m.para_est_obj_T:
+            para_A, data, ages, penalty = args
+            _, y = m.plot_para_est_obj_T(x, para_A, data, ages)
+            sigma = measurement_errs[1]
+
+        elif objective is m.para_est_obj_N:
+            para_AT, data, ages, penalty = args
+            _, y = m.plot_para_est_obj_N(x, para_AT, data, ages)
+            sigma = measurement_errs[2]
+
+        else:
+            data, ages, penalty = args
+            params = x.copy()
+            params[2] = np.exp(x[2])
+            _, y = m.plot_para_est_obj_A(params, data, ages)
+            sigma = measurement_errs[0]
+
+        idx = np.floor(ages).astype(int)
+
+        return np.r_[(y[idx] - data) / sigma, np.sqrt(penalty) * (y[-1] - 1)]
+    
     def loss(x):
         r = residuals(x)
         value = np.sum(r**2)
@@ -68,28 +91,6 @@ def fit(objective, args, bounds, starts, epsilon, measurement_errs, rng=None):
         #         loss, initials, approx_grad=True,
         #         bounds=bounds, epsilon=epsilon, maxiter=500)
         #     success, message = info["warnflag"] == 0, info["task"]
-    
-            def residuals(x):
-                if objective is m.para_est_obj_T:
-                    para_A, data, ages, penalty = args
-                    _, y = m.plot_para_est_obj_T(x, para_A, data, ages)
-                    sigma = measurement_errs[1]
-        
-                elif objective is m.para_est_obj_N:
-                    para_AT, data, ages, penalty = args
-                    _, y = m.plot_para_est_obj_N(x, para_AT, data, ages)
-                    sigma = measurement_errs[2]
-        
-                else:
-                    data, ages, penalty = args
-                    params = x.copy()
-                    params[2] = np.exp(x[2])
-                    _, y = m.plot_para_est_obj_A(params, data, ages)
-                    sigma = measurement_errs[0]
-        
-                idx = np.floor(ages).astype(int)
-        
-                return np.r_[(y[idx] - data) / sigma, np.sqrt(penalty) * (y[-1] - 1)]
         
             res = opt.least_squares(
                 residuals, initials, bounds=bounds.T,
