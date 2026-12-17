@@ -14,6 +14,9 @@ import matplotlib.pyplot as plt
 import identifiability
 from identifiability import save_figure, save_plot_data
 
+import os
+from concurrent.futures import ProcessPoolExecutor, as_completed
+
 output = Path("Parameters_PET_TRAIN_ICV_analytic.xlsx")
 output = Path("Parameters_PET_TRAIN_ICV_analytic_refit.xlsx")
 columns = ["RID", "abeta_lambda", "tau_lambda", "neuro_lambda",
@@ -119,7 +122,8 @@ def fit(objective, args, bounds, starts, epsilon, measurement_errs, rng=None):
     return best, minloss
 
 
-def optimize_subject(rid, subject, measurement_errs):
+def optimize_subject(rid, subject, measurement_errs, lambdas):
+    abeta_lambda, tau_lambda, neuro_lambda = lambdas
     m.scale = False
     ab, aab = subject["ab"], subject["aab"]
     pt, apt = subject["pt"], subject["apt"]
@@ -199,7 +203,7 @@ def optimize_subject(rid, subject, measurement_errs):
     
     fig.tight_layout()
     save_figure(fig, "model_fits", filename)
-    plt.show()
+    # plt.show()
     plt.close(fig)
             
     return [rid, abeta_lambda, tau_lambda, neuro_lambda, *para_A, *para_T, *para_N, loss_A, loss_T, loss_N, loss_A + loss_T + loss_N, len(ab), len(pt), len(nn)]
@@ -226,45 +230,105 @@ if __name__ == "__main__":
     sigma_N = all_data["sigma_N"]/(all_data["r_upper"]-all_data["r_lower"])
     measurement_errs = [sigma_A, sigma_T, sigma_N]
     
-    rows = []
-    failed = []
+    PARALLELIZE = True
     
-    for i, rid in enumerate(RIDs, 1):
-        np.random.seed(42)
-        print(f"[{i}/{len(RIDs)}] RID {rid}", flush=True)
-        filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
-    
-        # Skip previously fitted subjects
-        if filename.is_file() and filename.stat().st_size > 0:
-            print(f"[{i}/{len(RIDs)}] Skipping RID {rid}", flush=True)
-    
-            if previous is not None and rid in previous.index:
-                rows.append([rid, *previous.loc[rid].tolist()])
-            else:
-                rows.append([rid] + [np.nan] * (len(columns) - 1))
-    
-            continue
-    
-        try:
-            abeta_lambda, tau_lambda, neuro_lambda = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
-            abeta_lambda, tau_lambda, neuro_lambda = 1000, 1000, 1000
-            row = optimize_subject(rid, subjects[rid], measurement_errs)
-        except (KeyError, ValueError, RuntimeError, FloatingPointError) as error:
-            print(f"RID {rid} failed: {error}", flush=True)
-            failed.append(rid)
-            row = [rid] + [np.nan] * (len(columns) - 1)
-    
-        rows.append(row)
+    if PARALLELIZE:
+            rows = []
+            failed = []
 
-        results = pd.DataFrame(rows, columns=columns).set_index("RID")
+            n_workers = int(os.environ.get("SLURM_CPUS_PER_TASK", 1))
 
-        if previous is not None:
-            results = results.combine_first(previous)
+            with ProcessPoolExecutor(max_workers=n_workers) as executor:
+                futures = {}
 
-        temp = output.with_suffix(".tmp.xlsx")
-        results.reindex(RIDs).to_excel(temp, columns=columns[1:])
-        temp.replace(output)
+                for rid in RIDs:
+                    filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
 
-    print("Saved", output, flush=True)
-    if failed:
-        raise RuntimeError(f"Review blank rows for RIDs {failed}")
+                    if (filename.is_file() and filename.stat().st_size > 0
+                            and previous is not None and rid in previous.index
+                            and pd.notna(previous.loc[rid, "Tot"])):
+
+                        print(f"Skipping RID {rid}", flush=True)
+                        continue
+
+                    lambdas = df4.loc[
+                        rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]
+                    ].to_numpy(dtype=float)
+
+                    future = executor.submit(
+                        optimize_subject, rid, subjects[rid],
+                        measurement_errs, lambdas
+                    )
+                    futures[future] = rid
+
+                for i, future in enumerate(as_completed(futures), 1):
+                    rid = futures[future]
+
+                    try:
+                        row = future.result()
+                        print(f"[{i}/{len(futures)}] Completed RID {rid}",
+                            flush=True)
+
+                    except Exception as error:
+                        print(f"RID {rid} failed: {error}", flush=True)
+                        failed.append(rid)
+                        continue
+
+                    rows.append(row)
+
+                    results = pd.DataFrame(rows, columns=columns).set_index("RID")
+
+                    if previous is not None:
+                        results = results.combine_first(previous)
+
+                    temp = output.with_suffix(".tmp.xlsx")
+                    results.reindex(RIDs).to_excel(temp, columns=columns[1:])
+                    temp.replace(output)
+
+            print("Saved", output, flush=True)
+
+            if failed:
+                raise RuntimeError(f"Review failed RIDs {failed}")
+    else:
+        rows = []
+        failed = []
+        
+        for i, rid in enumerate(RIDs, 1):
+            np.random.seed(42)
+            print(f"[{i}/{len(RIDs)}] RID {rid}", flush=True)
+            filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
+        
+            # Skip previously fitted subjects
+            if filename.is_file() and filename.stat().st_size > 0:
+                print(f"[{i}/{len(RIDs)}] Skipping RID {rid}", flush=True)
+        
+                if previous is not None and rid in previous.index:
+                    rows.append([rid, *previous.loc[rid].tolist()])
+                else:
+                    rows.append([rid] + [np.nan] * (len(columns) - 1))
+        
+                continue
+        
+            try:
+                abeta_lambda, tau_lambda, neuro_lambda = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
+                abeta_lambda, tau_lambda, neuro_lambda = 1000, 1000, 1000
+                row = optimize_subject(rid, subjects[rid], measurement_errs, lambdas)
+            except (KeyError, ValueError, RuntimeError, FloatingPointError) as error:
+                print(f"RID {rid} failed: {error}", flush=True)
+                failed.append(rid)
+                row = [rid] + [np.nan] * (len(columns) - 1)
+        
+            rows.append(row)
+
+            results = pd.DataFrame(rows, columns=columns).set_index("RID")
+
+            if previous is not None:
+                results = results.combine_first(previous)
+
+            temp = output.with_suffix(".tmp.xlsx")
+            results.reindex(RIDs).to_excel(temp, columns=columns[1:])
+            temp.replace(output)
+
+        print("Saved", output, flush=True)
+        if failed:
+            raise RuntimeError(f"Review blank rows for RIDs {failed}")
