@@ -22,15 +22,19 @@ bnds = np.array(((0, 10), (0, 1), (0, .2),
                  (0, 10), (0, 1), (0, 1),
                  (0, 10), (0, 1), (0, 1)))
 abeta_epsilon, tau_tol, neuro_epsilon = 2e-7, 1e-6, 2e-10
-abeta_lambda, tau_lambda, neuro_lambda = 1000, 1000, 1000
+# abeta_lambda, tau_lambda, neuro_lambda = 1000, 1000, 1000
 iterations = 20
 
 
 def fit(objective, args, bounds, starts, epsilon, measurement_errs, rng=None):
     # model.py returns -1 for a failed integration. Never minimize that value.
+    # def loss(x):
+    #     value = objective(x, *args)
+    #     return value if np.isfinite(value) and value >= 0 else 1e30
     def loss(x):
-        value = objective(x, *args)
-        return value if np.isfinite(value) and value >= 0 else 1e30
+        r = residuals(x)
+        value = np.sum(r**2)
+        return value if np.isfinite(value) else 1e30
 
     best, minloss = None, np.inf
     for initials in starts:
@@ -69,19 +73,19 @@ def fit(objective, args, bounds, starts, epsilon, measurement_errs, rng=None):
                 if objective is m.para_est_obj_T:
                     para_A, data, ages, penalty = args
                     _, y = m.plot_para_est_obj_T(x, para_A, data, ages)
-                    sigma = measurement_errs[0]
+                    sigma = measurement_errs[1]
         
                 elif objective is m.para_est_obj_N:
                     para_AT, data, ages, penalty = args
                     _, y = m.plot_para_est_obj_N(x, para_AT, data, ages)
-                    sigma = measurement_errs[1]
+                    sigma = measurement_errs[2]
         
                 else:
                     data, ages, penalty = args
                     params = x.copy()
                     params[2] = np.exp(x[2])
                     _, y = m.plot_para_est_obj_A(params, data, ages)
-                    sigma = measurement_errs[2]
+                    sigma = measurement_errs[0]
         
                 idx = np.floor(ages).astype(int)
         
@@ -196,12 +200,15 @@ def optimize_subject(rid, subject, measurement_errs):
     plt.show()
     plt.close(fig)
             
-    return [rid, *para_A, *para_T, *para_N, loss_A, loss_T, loss_N, loss_A + loss_T + loss_N, len(ab), len(pt), len(nn)]
+    return [rid, abeta_lambda, tau_lambda, neuro_lambda, *para_A, *para_T, *para_N, loss_A, loss_T, loss_N, loss_A + loss_T + loss_N, len(ab), len(pt), len(nn)]
 
 
 if __name__ == "__main__":
+    # all_data = load_data(training_path="Parameters_PET_TRAIN_ICV_analytic.xlsx")
     all_data = load_data()
     subjects = all_data["subjects"]
+    df4 = all_data["df4"].set_index("RID")
+    
     # Preserve training workbook order, then include any additional PET subjects.
     RIDs = list(dict.fromkeys([*all_data["RID_train"]]))
     
@@ -224,7 +231,7 @@ if __name__ == "__main__":
     for i, rid in enumerate(RIDs, 1):
         np.random.seed(42)
         print(f"[{i}/{len(RIDs)}] RID {rid}", flush=True)
-        filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
+        filename = figures_dir / "model_fits" / "lambda_2000" / f"{rid}_fit.pdf"
     
         # Skip previously fitted subjects
         if filename.is_file() and filename.stat().st_size > 0:
@@ -238,6 +245,8 @@ if __name__ == "__main__":
             continue
     
         try:
+            abeta_lambda, tau_lambda, neuro_lambda = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
+            
             row = optimize_subject(rid, subjects[rid], measurement_errs)
         except (KeyError, ValueError, RuntimeError, FloatingPointError) as error:
             print(f"RID {rid} failed: {error}", flush=True)
