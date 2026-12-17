@@ -87,30 +87,30 @@ def _solve(rhs, initial, x, upstream):
 
 # Analytic solver
 def para_est_obj_A(x, ABETA_data, AGE_dataA, abeta_lambda):
-    sigma = 0.004144736842105263
+    sigma = 0.043657894736842104
     TimeA = np.floor(AGE_dataA).astype(int)
     res = amyloid(TimeA, x)
-    return np.sum(np.square(res - ABETA_data) / sigma) + abeta_lambda * (amyloid(100., x) - 1)**2
+    return np.sum(np.square((res - ABETA_data)/sigma)) + abeta_lambda * (amyloid(100., x) - 1)**2
 
 
 def para_est_obj_T(x, para_A, PTAU_data, AGE_dataP, tau_lambda):
-    sigma = 0.018200630914826495
+    sigma = 0.03963904840032812
     try:
         _, T = _solve(Right_hand_side_T, [0.0], x, para_A)
     except (RuntimeError, ValueError, FloatingPointError, OverflowError):
         return -1
     TimeP = np.floor(AGE_dataP).astype(int)
-    return np.sum(np.square(T[TimeP] - PTAU_data) / sigma) + tau_lambda * (T[-1] - 1)**2
+    return np.sum(np.square((T[TimeP] - PTAU_data)/sigma)) + tau_lambda * (T[-1] - 1)**2
 
 
 def para_est_obj_N(x, para_AT, N_data, AGE_dataN, neuro_lambda):
-    sigma = 0.012209177405209213
+    sigma = 0.06185992047235547
     try:
         _, N = _solve(Right_hand_side_N, [0.0, 0.0], x, para_AT)
     except (RuntimeError, ValueError, FloatingPointError, OverflowError):
         return -1
     TimeN = np.floor(AGE_dataN).astype(int)
-    return np.sum(np.square(N[TimeN] - N_data) / sigma) + neuro_lambda * (N[-1] - 1)**2
+    return np.sum(np.square((N[TimeN] - N_data)/sigma)) + neuro_lambda * (N[-1] - 1)**2
 
 # Analytic solver
 def plot_para_est_obj_A(x, ABETA_data, AGE_dataA, ct=None):
