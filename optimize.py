@@ -30,7 +30,7 @@ bnds = np.array(((0, 10), (0, 1), (0, .2),
 iterations = 20
 
 
-def fit(objective, args, bounds, starts, epsilon, measurement_errs, rng=None):
+def fit(objective, args, bounds, starts, measurement_errs, rng=None):
     # model.py returns -1 for a failed integration. Never minimize that value.
     # def loss(x):
     #     value = objective(x, *args)
@@ -157,7 +157,7 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
     # Keep the existing ±50% randomized restarts
     starts_A += [None] * iterations
     
-    para_A, loss_A = fit(objective_A, (ab, aab, abeta_lambda), bounds_A, starts_A, abeta_epsilon, measurement_errs, rng=random.Random(int(rid)))
+    para_A, loss_A = fit(objective_A, (ab, aab, abeta_lambda), bounds_A, starts_A, measurement_errs, rng=random.Random(int(rid)))
     para_A[2] = np.exp(para_A[2])
     print(f"para_A: {para_A}, with loss {loss_A}")
     
@@ -171,7 +171,7 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
         (1.0, 1e-5, 0.4),
         (2.0, 0.01, 0.1)
     ]
-    para_T, loss_T = fit(m.para_est_obj_T, (para_A, pt, apt, tau_lambda), bnds[3:6], starts_T, tau_tol, measurement_errs, rng=random.Random(int(rid)))
+    para_T, loss_T = fit(m.para_est_obj_T, (para_A, pt, apt, tau_lambda), bnds[3:6], starts_T, measurement_errs, rng=random.Random(int(rid)))
     print(f"para_T: {para_T}, with loss {loss_T}")
     
     para_AT = np.concatenate((para_A, para_T))
@@ -185,7 +185,7 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
         (2, 0.01, 0.05),
         (3, 0.001, 0.05)
     ]
-    para_N, loss_N = fit(m.para_est_obj_N, (para_AT, nn, nnt, neuro_lambda), bnds[6:], starts_N, neuro_epsilon, measurement_errs, rng=random.Random(int(rid)))
+    para_N, loss_N = fit(m.para_est_obj_N, (para_AT, nn, nnt, neuro_lambda), bnds[6:], starts_N, measurement_errs, rng=random.Random(int(rid)))
     print(f"para_N: {para_N}, with loss {loss_N}")
     
     filename = f"{rid}_fit.pdf"
