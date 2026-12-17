@@ -230,69 +230,51 @@ if __name__ == "__main__":
     sigma_N = all_data["sigma_N"]/(all_data["r_upper"]-all_data["r_lower"])
     measurement_errs = [sigma_A, sigma_T, sigma_N]
     
+    rows = []
+    failed = []
+    
     PARALLELIZE = True
     
     if PARALLELIZE:
-            rows = []
-            failed = []
+        n_workers = int(os.environ.get("SLURM_CPUS_PER_TASK", 1))
 
-            n_workers = int(os.environ.get("SLURM_CPUS_PER_TASK", 1))
+        with ProcessPoolExecutor(max_workers=n_workers) as executor:
+            futures = {}
 
-            with ProcessPoolExecutor(max_workers=n_workers) as executor:
-                futures = {}
+            for rid in RIDs:
+                filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
 
-                for rid in RIDs:
-                    filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
+                if (filename.is_file() and filename.stat().st_size > 0 and previous is not None and rid in previous.index and pd.notna(previous.loc[rid, "Tot"])):
+                    print(f"Skipping RID {rid}", flush=True)
+                    continue
 
-                    if (filename.is_file() and filename.stat().st_size > 0
-                            and previous is not None and rid in previous.index
-                            and pd.notna(previous.loc[rid, "Tot"])):
+                lambdas = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
+                future = executor.submit(optimize_subject, rid, subjects[rid], measurement_errs, lambdas)
+                futures[future] = rid
 
-                        print(f"Skipping RID {rid}", flush=True)
-                        continue
+            for i, future in enumerate(as_completed(futures), 1):
+                rid = futures[future]
 
-                    lambdas = df4.loc[
-                        rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]
-                    ].to_numpy(dtype=float)
+                try:
+                    row = future.result()
+                    print(f"[{i}/{len(futures)}] Completed RID {rid}", flush=True)
 
-                    future = executor.submit(
-                        optimize_subject, rid, subjects[rid],
-                        measurement_errs, lambdas
-                    )
-                    futures[future] = rid
+                except Exception as error:
+                    print(f"RID {rid} failed: {error}", flush=True)
+                    failed.append(rid)
+                    continue
 
-                for i, future in enumerate(as_completed(futures), 1):
-                    rid = futures[future]
+                rows.append(row)
+                results = pd.DataFrame(rows, columns=columns).set_index("RID")
 
-                    try:
-                        row = future.result()
-                        print(f"[{i}/{len(futures)}] Completed RID {rid}",
-                            flush=True)
+                if previous is not None:
+                    results = results.combine_first(previous)
 
-                    except Exception as error:
-                        print(f"RID {rid} failed: {error}", flush=True)
-                        failed.append(rid)
-                        continue
-
-                    rows.append(row)
-
-                    results = pd.DataFrame(rows, columns=columns).set_index("RID")
-
-                    if previous is not None:
-                        results = results.combine_first(previous)
-
-                    temp = output.with_suffix(".tmp.xlsx")
-                    results.reindex(RIDs).to_excel(temp, columns=columns[1:])
-                    temp.replace(output)
-
-            print("Saved", output, flush=True)
-
-            if failed:
-                raise RuntimeError(f"Review failed RIDs {failed}")
+                temp = output.with_suffix(".tmp.xlsx")
+                results.reindex(RIDs).to_excel(temp, columns=columns[1:])
+                temp.replace(output)
+                
     else:
-        rows = []
-        failed = []
-        
         for i, rid in enumerate(RIDs, 1):
             np.random.seed(42)
             print(f"[{i}/{len(RIDs)}] RID {rid}", flush=True)
@@ -329,6 +311,6 @@ if __name__ == "__main__":
             results.reindex(RIDs).to_excel(temp, columns=columns[1:])
             temp.replace(output)
 
-        print("Saved", output, flush=True)
-        if failed:
-            raise RuntimeError(f"Review blank rows for RIDs {failed}")
+    print("Saved", output, flush=True)
+    if failed:
+        raise RuntimeError(f"Review blank rows for RIDs {failed}")
