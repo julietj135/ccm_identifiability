@@ -34,7 +34,6 @@ all_data = load_data()
 # Source tables and parameter workbooks
 df0 = all_data["df0"]          # ADNIMERGE clinical table
 df = all_data["df"]            # PET and hippocampal measurements
-df4 = all_data["df4"]          # Training parameter table
 df5 = all_data["df5"]          # Identifiability and fitted parameters
 df_fig = all_data["df_fig"]    # Identifiability colormap
 uq_params = all_data["uq_params"]

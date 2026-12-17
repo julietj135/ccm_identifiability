@@ -11,6 +11,9 @@ import model as m
 from data import load_data
 import matplotlib.pyplot as plt
 
+import identifiability
+from identifiability import save_figure, save_plot_data
+
 output = Path("Parameters_PET_TRAIN_ICV_analytic.xlsx")
 columns = ["RID", "A0", "A1", "A2", "T0", "T1", "T2", "N0", "N1", "N2",
            "A_loss", "T_loss", "N_loss", "Tot", "num_A", "num_T", "num_N"]
@@ -18,7 +21,7 @@ columns = ["RID", "A0", "A1", "A2", "T0", "T1", "T2", "N0", "N1", "N2",
 bnds = np.array(((0, 10), (0, 1), (0, .2),
                  (0, 10), (0, 1), (0, 1),
                  (0, 10), (0, 1), (0, 1)))
-abeta_epsilon, tau_tol, neuro_epsilon = 2e-10, 1e-6, 2e-10
+abeta_epsilon, tau_tol, neuro_epsilon = 2e-7, 1e-6, 2e-10
 abeta_lambda, tau_lambda, neuro_lambda = 1000, 1000, 1000
 iterations = 20
 
@@ -31,18 +34,71 @@ def fit(objective, args, bounds, starts, epsilon, rng=None):
 
     best, minloss = None, np.inf
     for initials in starts:
-        # For A, perturb the best parameters found so far by up to 20%.
+        # For A, perturb the best parameters found so far by up to 50%.
         if initials is None:
             center = best if best is not None else starts[0]
-            initials = [rng.uniform(.8 * v, 1.2 * v) for v in center]
+            rate = center[1] if center[1] > 1e-12 else 0.11
+
+            initials = [
+                rng.uniform(0.5 * center[0], 1.5 * center[0]),
+                rng.uniform(0.5 * rate, 1.5 * rate),
+                center[2] + np.log(rng.uniform(0.5, 1.5))
+            ]
+
+        initials = np.clip(initials, bounds[:, 0], bounds[:, 1])
+        initial_loss = loss(initials)
+    
+        if initial_loss < minloss and initial_loss < 1e30:
+            best = initials.copy()
+            minloss = initial_loss
+            status = "Initial guess retained"
+    
         try:
-            if objective is m.para_est_obj_T:
-                res = opt.minimize(loss, initials, method="trust-constr", bounds=opt.Bounds(*bounds.T, keep_feasible=True), tol=epsilon, options={"initial_tr_radius": 0.01})
-                x, success, message = res.x, res.success, res.message
-            else:
-                x, _, info = opt.fmin_l_bfgs_b(loss, initials, approx_grad=True, bounds=bounds, epsilon=epsilon, maxiter=500)
-                success, message = info["warnflag"] == 0, info["task"]
-        except (ValueError, FloatingPointError, np.linalg.LinAlgError) as error:
+        # if objective is m.para_est_obj_T:
+        #     res = opt.minimize(loss, initials, method="trust-constr",
+        #                        bounds=bounds, tol=epsilon,
+        #                        options={"initial_tr_radius": 0.01})
+        #     x, success, message = res.x, res.success, res.message
+        # else:
+        #     x, _, info = opt.fmin_l_bfgs_b(
+        #         loss, initials, approx_grad=True,
+        #         bounds=bounds, epsilon=epsilon, maxiter=500)
+        #     success, message = info["warnflag"] == 0, info["task"]
+    
+            def residuals(x):
+                if objective is m.para_est_obj_T:
+                    para_A, data, ages, penalty = args
+                    _, y = m.plot_para_est_obj_T(x, para_A, data, ages)
+                    sigma = 0.018200630914826495
+        
+                elif objective is m.para_est_obj_N:
+                    para_AT, data, ages, penalty = args
+                    _, y = m.plot_para_est_obj_N(x, para_AT, data, ages)
+                    sigma = 0.012209177405209213
+        
+                else:
+                    data, ages, penalty = args
+                    params = x.copy()
+                    params[2] = np.exp(x[2])
+                    _, y = m.plot_para_est_obj_A(params, data, ages)
+                    sigma = 0.004144736842105263
+        
+                idx = np.floor(ages).astype(int)
+        
+                return np.r_[
+                    (y[idx] - data) / np.sqrt(sigma),
+                    np.sqrt(penalty) * (y[-1] - 1)
+                ]
+        
+            res = opt.least_squares(
+                residuals, initials, bounds=bounds.T,
+                method="trf", x_scale="jac", max_nfev=500
+            )
+        
+            x, success, message = res.x, res.success, res.message
+        
+        except (ValueError, RuntimeError, FloatingPointError,
+                np.linalg.LinAlgError) as error:
             print(objective.__name__, "failed start:", error, flush=True)
             continue
 
@@ -75,17 +131,57 @@ def optimize_subject(rid, subject):
             print(f"RID {rid}: no {name} observations, terminal penalty only", flush=True)
 
     # The analytical amyloid formula divides by A(0) and is singular at K = 0.
-    bounds_A = bnds[:3].copy()
-    bounds_A[0, 0] = 1e-10
-    bounds_A[2, 0] = 1e-20
-    para_A, loss_A = fit(m.para_est_obj_A, (ab, aab, abeta_lambda), bounds_A, [(1, .12, .010)] + [None] * iterations, abeta_epsilon, random.Random(int(rid)))
-    para_T, loss_T = fit(m.para_est_obj_T, (para_A, pt, apt, tau_lambda), bnds[3:6], [(i + .5, .025, .05) for i in range(8)], tau_tol)
-    para_AT = np.concatenate((para_A, para_T))
-    para_N, loss_N = fit(m.para_est_obj_N, (para_AT, nn, nnt, neuro_lambda), bnds[6:], [(1, .025, .4)] + [(i, .025, .2) for i in range(1, 8)], neuro_epsilon)
+    bounds_A = np.array([[1e-10, 10],
+                         [0, 1],
+                         [np.log(1e-20), np.log(0.2)]])
 
+    def objective_A(x, ab, aab, abeta_lambda):
+        params = x.copy()
+        params[2] = np.exp(x[2])
+        return m.para_est_obj_A(params, ab, aab, abeta_lambda)
+
+    starts_A = [(1, 0.12, np.log(0.010))]
+    # Additional initializations satisfying A(100) = 1
+    for K in [1.1, 3, 5]:
+        for rate in [0.025, 0.05, 0.1, 0.2]:
+            A0 = K / (1 + (K - 1) * np.exp(100 * rate * K))
+            if 1e-20 <= A0 <= 0.2:
+                starts_A.append((K, rate, np.log(A0)))
+    # Keep the existing ±50% randomized restarts
+    starts_A += [None] * iterations
+    
+    para_A, loss_A = fit(objective_A, (ab, aab, abeta_lambda), bounds_A, starts_A, abeta_epsilon, rng=random.Random(int(rid)))
+    para_A[2] = np.exp(para_A[2])
     print(f"para_A: {para_A}, with loss {loss_A}")
+    
+    starts_T = [
+        (0.5, 0.025, 0.05),
+        (1.5, 0.025, 0.05),
+        (0.5, 0.1, 0.1),
+        (0.7, 0.1, 0.3),
+        (1.0, 0.001, 0.2),
+        (0.5, 0.2, 0.5),
+        (1.0, 1e-5, 0.4),
+        (2.0, 0.01, 0.1)
+    ]
+    para_T, loss_T = fit(m.para_est_obj_T, (para_A, pt, apt, tau_lambda), bnds[3:6], starts_T, tau_tol)
     print(f"para_T: {para_T}, with loss {loss_T}")
+    
+    para_AT = np.concatenate((para_A, para_T))
+    starts_N = [
+        (1, 0.025, 0.4),
+        (1, 0.025, 0.2),
+        (1, 0.001, 0.1),
+        (1, 1e-5, 0.3),
+        (1, 1e-8, 0.5),
+        (0.5, 0.1, 0.1),
+        (2, 0.01, 0.05),
+        (3, 0.001, 0.05)
+    ]
+    para_N, loss_N = fit(m.para_est_obj_N, (para_AT, nn, nnt, neuro_lambda), bnds[6:], starts_N, neuro_epsilon)
     print(f"para_N: {para_N}, with loss {loss_N}")
+    
+    filename = f"{rid}_fit.pdf"
     
     fig, ax = m.plot_subject_trajectories(subject, para_A, para_T, para_N)
     fig.set_size_inches(6, 6)
@@ -94,14 +190,15 @@ def optimize_subject(rid, subject):
         line.set_markersize(14)
     
     ax.set_title(str(rid), fontsize=22)
-    ax.set_xlabel("Age (years)", fontsize=18)
-    ax.set_ylabel("Normalized biomarker value", fontsize=18)
-    ax.tick_params(axis="both", labelsize=16)
+    ax.set_xlabel("Age (years)", fontsize=20)
+    ax.set_ylabel("Normalized biomarker value", fontsize=20)
+    ax.tick_params(axis="both", labelsize=20)
     
     fig.tight_layout()
+    save_figure(fig, "model_fits", filename)
     plt.show()
     plt.close(fig)
-        
+            
     return [rid, *para_A, *para_T, *para_N, loss_A, loss_T, loss_N, loss_A + loss_T + loss_N, len(ab), len(pt), len(nn)]
 
 
@@ -110,21 +207,49 @@ if __name__ == "__main__":
     subjects = all_data["subjects"]
     # Preserve training workbook order, then include any additional PET subjects.
     RIDs = list(dict.fromkeys([*all_data["RID_train"]]))
+    
+    figures_dir = Path("figures")
+    (figures_dir / "model_fits").mkdir(parents=True, exist_ok=True)
+    identifiability.figures_dir = figures_dir
+        
+    # Load previously saved optimization results
+    previous = pd.read_excel(output).set_index("RID") if output.exists() else None
+    
     rows = []
     failed = []
+    
     for i, rid in enumerate(RIDs, 1):
+        np.random.seed(42)
         print(f"[{i}/{len(RIDs)}] RID {rid}", flush=True)
+        filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
+    
+        # Skip previously fitted subjects
+        if filename.is_file() and filename.stat().st_size > 0:
+            print(f"[{i}/{len(RIDs)}] Skipping RID {rid}", flush=True)
+    
+            if previous is not None and rid in previous.index:
+                rows.append([rid, *previous.loc[rid].tolist()])
+            else:
+                rows.append([rid] + [np.nan] * 16)
+    
+            continue
+    
         try:
             row = optimize_subject(rid, subjects[rid])
         except (KeyError, ValueError, RuntimeError, FloatingPointError) as error:
             print(f"RID {rid} failed: {error}", flush=True)
             failed.append(rid)
             row = [rid] + [np.nan] * 16
+    
         rows.append(row)
 
-        # Keep the last completed workbook if a long run is interrupted.
+        results = pd.DataFrame(rows, columns=columns).set_index("RID")
+
+        if previous is not None:
+            results = results.combine_first(previous)
+
         temp = output.with_suffix(".tmp.xlsx")
-        pd.DataFrame(rows, columns=columns).to_excel(temp, index=False)
+        results.reindex(RIDs).to_excel(temp, columns=columns[1:])
         temp.replace(output)
 
     print("Saved", output, flush=True)
