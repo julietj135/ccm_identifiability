@@ -195,7 +195,7 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
     
     ax.set_title(str(rid), fontsize=22)
     ax.set_xlabel("Age (years)", fontsize=20)
-    ax.set_ylabel("Normalized biomarker value", fontsize=20)
+    ax.set_ylabel("Normalized biomarker", fontsize=20)
     ax.tick_params(axis="both", labelsize=20)
     
     fig.tight_layout()
