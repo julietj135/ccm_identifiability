@@ -82,13 +82,12 @@ def Right_hand_side_N(t, u, x, para_AT):
 def para_est_obj_A(x, ABETA_data, AGE_dataA, abeta_lambda):
 
     K = x[0] * 10 if scale else x[0]
-    rate = x[1]
     A0 = np.exp(x[2] * 33.4 - 35) if scale else x[2]
 
     t = np.arange(0.0, 101, 1)
     sigma = 0.004144736842105263
 
-    A = K / (1 + (K / A0 - 1) * np.exp(-rate * K * t))
+    A = K / (1 + (K / A0 - 1) * np.exp(-x[1] * K * t))
 
     TimeA = np.floor(AGE_dataA).astype(int)
     res = A[TimeA]
