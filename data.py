@@ -39,10 +39,17 @@ def load_data(
     raw_ratio = df.HIPPOCAMPUS_VOLUME / df.ICV
     r_lower, r_upper = raw_ratio.quantile([0.05, 0.95])
     AB_lower, AB_upper = df.SUMMARY_SUVR.quantile([0.05, 0.95])
-    T_upper = df.META_TEMPORAL_SUVR.quantile(0.95)
+    T_lower, T_upper = df.META_TEMPORAL_SUVR.quantile([0.05, 0.95])
+    
+    # Scale by quantiles
     N = 1 - (raw_ratio - r_lower) / (r_upper - r_lower)
     ABETA = (df.SUMMARY_SUVR - AB_lower) / (AB_upper - AB_lower)
-    PTAU = df.META_TEMPORAL_SUVR / T_upper
+    PTAU = (df.META_TEMPORAL_SUVR - T_lower) / (T_upper - T_lower)
+    
+    # 3% of the subject-aggregated unscaled biomarker means
+    sigma_A = 0.03 * df.SUMMARY_SUVR.groupby(df.RID).median().median()
+    sigma_T = 0.03 * df.META_TEMPORAL_SUVR.groupby(df.RID).median().median()
+    sigma_N = 0.03 * raw_ratio.groupby(df.RID).median().median()
 
     age = df.groupby("RID").AGE.first().to_dict()
     first_exam = df0.groupby("RID").datetimes.min()
@@ -113,7 +120,8 @@ def load_data(
         "hippocampus": df.HIPPOCAMPUS_VOLUME, "ICV": df.ICV, "raw_ratio": raw_ratio,
         "ratio": N, "N": N, "ABETA": ABETA, "PTAU": PTAU,
         "r_lower": r_lower, "r_upper": r_upper, "AB_lower": AB_lower,
-        "AB_upper": AB_upper, "T_upper": T_upper, "subjects": subjects,
+        "AB_upper": AB_upper, "T_upper": T_upper,"T_lower": T_lower, "sigma_A": sigma_A, "sigma_T": sigma_T, 
+        "sigma_N": sigma_N, "subjects": subjects,
         "metric_columns": metric_columns, "metric_rids": df5.RID.to_numpy(copy=True),
         "abeta_data": matrices[0], "tau_data": matrices[1], "neuro_data": matrices[2],
         "cn_rid": counts["CN"], "mci_rid": counts["MCI"], "ad_rid": counts["AD"],

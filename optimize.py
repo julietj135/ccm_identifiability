@@ -26,7 +26,7 @@ abeta_lambda, tau_lambda, neuro_lambda = 1000, 1000, 1000
 iterations = 20
 
 
-def fit(objective, args, bounds, starts, epsilon, rng=None):
+def fit(objective, args, bounds, starts, epsilon, measurement_errs, rng=None):
     # model.py returns -1 for a failed integration. Never minimize that value.
     def loss(x):
         value = objective(x, *args)
@@ -69,26 +69,23 @@ def fit(objective, args, bounds, starts, epsilon, rng=None):
                 if objective is m.para_est_obj_T:
                     para_A, data, ages, penalty = args
                     _, y = m.plot_para_est_obj_T(x, para_A, data, ages)
-                    sigma = 0.018200630914826495
+                    sigma = measurement_errs[0]
         
                 elif objective is m.para_est_obj_N:
                     para_AT, data, ages, penalty = args
                     _, y = m.plot_para_est_obj_N(x, para_AT, data, ages)
-                    sigma = 0.012209177405209213
+                    sigma = measurement_errs[1]
         
                 else:
                     data, ages, penalty = args
                     params = x.copy()
                     params[2] = np.exp(x[2])
                     _, y = m.plot_para_est_obj_A(params, data, ages)
-                    sigma = 0.004144736842105263
+                    sigma = measurement_errs[2]
         
                 idx = np.floor(ages).astype(int)
         
-                return np.r_[
-                    (y[idx] - data) / np.sqrt(sigma),
-                    np.sqrt(penalty) * (y[-1] - 1)
-                ]
+                return np.r_[(y[idx] - data) / sigma, np.sqrt(penalty) * (y[-1] - 1)]
         
             res = opt.least_squares(
                 residuals, initials, bounds=bounds.T,
@@ -116,7 +113,7 @@ def fit(objective, args, bounds, starts, epsilon, rng=None):
     return best, minloss
 
 
-def optimize_subject(rid, subject):
+def optimize_subject(rid, subject, measurement_errs):
     m.scale = False
     ab, aab = subject["ab"], subject["aab"]
     pt, apt = subject["pt"], subject["apt"]
@@ -150,7 +147,7 @@ def optimize_subject(rid, subject):
     # Keep the existing ±50% randomized restarts
     starts_A += [None] * iterations
     
-    para_A, loss_A = fit(objective_A, (ab, aab, abeta_lambda), bounds_A, starts_A, abeta_epsilon, rng=random.Random(int(rid)))
+    para_A, loss_A = fit(objective_A, (ab, aab, abeta_lambda), bounds_A, starts_A, abeta_epsilon, measurement_errs, rng=random.Random(int(rid)))
     para_A[2] = np.exp(para_A[2])
     print(f"para_A: {para_A}, with loss {loss_A}")
     
@@ -215,6 +212,12 @@ if __name__ == "__main__":
     # Load previously saved optimization results
     previous = pd.read_excel(output).set_index("RID") if output.exists() else None
     
+    # Calculate rescaled measurement error
+    sigma_A = all_data["sigma_A"]/(all_data["AB_upper"]-all_data["AB_lower"])
+    sigma_T = all_data["sigma_T"]/(all_data["T_upper"]-all_data["T_lower"])
+    sigma_N = all_data["sigma_N"]/(all_data["r_upper"]-all_data["r_lower"])
+    measurement_errs = [sigma_A, sigma_T, sigma_N]
+    
     rows = []
     failed = []
     
@@ -235,7 +238,7 @@ if __name__ == "__main__":
             continue
     
         try:
-            row = optimize_subject(rid, subjects[rid])
+            row = optimize_subject(rid, subjects[rid], measurement_errs)
         except (KeyError, ValueError, RuntimeError, FloatingPointError) as error:
             print(f"RID {rid} failed: {error}", flush=True)
             failed.append(rid)
