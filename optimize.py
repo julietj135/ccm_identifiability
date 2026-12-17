@@ -199,7 +199,7 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
     ax.tick_params(axis="both", labelsize=20)
     
     fig.tight_layout()
-    fig.savefig(Path("figures") / "model_fits" / filename, format="pdf", dpi=300)
+    fig.savefig(Path("figures") / "model_fits" / "lambda_2000" / filename, format="pdf", dpi=300)
     # plt.show()
     plt.close(fig)
             
@@ -215,7 +215,7 @@ if __name__ == "__main__":
     RIDs = list(dict.fromkeys([*all_data["RID_train"]]))
     
     figures_dir = Path("figures")
-    (figures_dir / "model_fits").mkdir(parents=True, exist_ok=True)
+    (figures_dir / "model_fits" / "lambda_2000").mkdir(parents=True, exist_ok=True)
         
     # Load previously saved optimization results
     previous = pd.read_excel(output).set_index("RID") if output.exists() else None
@@ -238,16 +238,13 @@ if __name__ == "__main__":
             futures = {}
 
             for rid in RIDs:
-                filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
+                filename = figures_dir / "model_fits" / "lambda_2000" / f"{rid}_fit.pdf"
 
                 if (filename.is_file() and filename.stat().st_size > 0 and previous is not None and rid in previous.index and pd.notna(previous.loc[rid, "Tot"])):
                     print(f"Skipping RID {rid}", flush=True)
                     continue
 
                 lambdas = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
-                lambdas[0] = 1000
-                lambdas[1] = 1000
-                lambdas[2] = 1000
                 future = executor.submit(optimize_subject, rid, subjects[rid], measurement_errs, lambdas)
                 futures[future] = rid
 
@@ -277,7 +274,7 @@ if __name__ == "__main__":
         for i, rid in enumerate(RIDs, 1):
             np.random.seed(42)
             print(f"[{i}/{len(RIDs)}] RID {rid}", flush=True)
-            filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
+            filename = figures_dir / "model_fits" / "lambda_2000" / f"{rid}_fit.pdf"
         
             # Skip previously fitted subjects
             if (filename.is_file() and filename.stat().st_size > 0 and previous is not None and rid in previous.index and pd.notna(previous.loc[rid, "Tot"])):
@@ -286,9 +283,6 @@ if __name__ == "__main__":
         
             try:
                 lambdas = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
-                lambdas[0] = 1000
-                lambdas[1] = 1000
-                lambdas[2] = 1000
                 row = optimize_subject(rid, subjects[rid], measurement_errs, lambdas)
             except (KeyError, ValueError, RuntimeError, FloatingPointError) as error:
                 print(f"RID {rid} failed: {error}", flush=True)
