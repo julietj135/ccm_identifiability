@@ -156,7 +156,7 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
     
     para_A, loss_A = fit(objective_A, (ab, aab, abeta_lambda), bounds_A, starts_A, measurement_errs, rng=random.Random(int(rid)))
     para_A[2] = np.exp(para_A[2])
-    print(f"para_A: {para_A}, with loss {loss_A}")
+    print(f"RID {rid} para_A: {para_A}, with loss {loss_A}")
     
     starts_T = [
         (0.5, 0.025, 0.05),
@@ -169,7 +169,7 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
         (2.0, 0.01, 0.1)
     ]
     para_T, loss_T = fit(m.para_est_obj_T, (para_A, pt, apt, tau_lambda), bnds[3:6], starts_T, measurement_errs, rng=random.Random(int(rid)))
-    print(f"para_T: {para_T}, with loss {loss_T}")
+    print(f"RID {rid} para_T: {para_T}, with loss {loss_T}")
     
     para_AT = np.concatenate((para_A, para_T))
     starts_N = [
@@ -183,7 +183,7 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
         (3, 0.001, 0.05)
     ]
     para_N, loss_N = fit(m.para_est_obj_N, (para_AT, nn, nnt, neuro_lambda), bnds[6:], starts_N, measurement_errs, rng=random.Random(int(rid)))
-    print(f"para_N: {para_N}, with loss {loss_N}")
+    print(f"RID {rid} para_N: {para_N}, with loss {loss_N}")
     
     filename = f"{rid}_fit.pdf"
     
