@@ -245,6 +245,7 @@ if __name__ == "__main__":
                     continue
 
                 lambdas = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
+                print(f"Lambdas: {lambdas}")
                 future = executor.submit(optimize_subject, rid, subjects[rid], measurement_errs, lambdas)
                 futures[future] = rid
 
