@@ -129,7 +129,7 @@ bnds = np.array(((0,1), (0,1), (0,1),
 
 all_param_names = [[r'$K_{A_{\beta}}$',r'$\lambda_{A_{\beta}}$',r'$A_0$'],[r'$K_{\tau_{\rho}}$',r'$\lambda_{\tau_{\rho}A_{\beta}}$',r'$\lambda_{\tau_{\rho}}$'],[r'$K_N$',r'$\lambda_{N\tau_{\rho}}$',r'$\lambda_N$']]
 
-LOG_SCALE = False
+LOG_SCALE = True
 
 def log_likelihood_MALA(x, biomarker, data, age_data, additional_params, lambda_bio):
     if biomarker == 0:
@@ -479,8 +479,7 @@ if __name__ == "__main__" and args.run_uq:
                 # Freeze the map, covariance and step size throughout production.
                 production_chain, accepted = run_mala(num_samples, epsilon, S, start)
                 # Keep sampling_chain in the original log-rate convention for Spyder.
-                sampling_chain = (production_chain if transform is None else
-                                  inverse_transform(production_chain, *transform))
+                sampling_chain = (production_chain if transform is None else inverse_transform(production_chain, *transform))
                 full_MCMC = model_coordinates(sampling_chain, mask)
                 
             
@@ -614,49 +613,57 @@ if __name__ == "__main__" and args.run_uq:
             intervals = (upper - lower)[visit_idx]
             print("AVERAGE CI ACROSS DATA PTS: ", np.mean(intervals))
             
+            # Joint posterior and geometry for two sampled parameters
+            if p == 2:
+                samples = full_MCMC[burn_in:].copy()
+                fitted = initial.copy()
+                for i, j in enumerate(para):
+                    if j == 0:
+                        samples[:, i] *= 10
+                        fitted[i] *= 10
+                    elif bio == 0 and j == 2:
+                        samples[:, i] = np.exp(samples[:, i] * 33.4 - 35)
+                        fitted[i] = np.exp(fitted[i] * 33.4 - 35)
+
+                retained = samples[::thinning]
+                print("Posterior correlation matrix:")
+                print(np.corrcoef(retained.T))
+
+                fig, ax = plt.subplots(figsize=(5, 4))
+                sc = ax.scatter(*retained.T, c=np.arange(len(retained)), cmap="viridis", s=5, alpha=0.6)
+                ax.scatter(*fitted, color="red", marker="x", s=80, label="Optimized")
+                ax.set_xlabel(all_param_names[bio][para[0]])
+                ax.set_ylabel(all_param_names[bio][para[1]])
+                fig.colorbar(sc, ax=ax, label="Retained draw")
+                ax.legend()
+                fig.tight_layout()
+                plt.show()
+
+                # Compare both scales regardless of LOG_SCALE
+                fig, axes = plt.subplots(2, 3, figsize=(13, 8))
+                for row, chain in enumerate([samples, np.log(samples)]):
+                    label = ["Original", "Log-log"][row]
+                    try:
+                        L = np.linalg.cholesky(np.cov(chain.T))
+                    except np.linalg.LinAlgError:
+                        print(f"Skipping {label} whitening: singular covariance")
+                        continue
+                    w1, w2 = np.linalg.solve(L, (chain - chain.mean(axis=0)).T)
+                    for ax, degree, title in zip(axes[row], [0, 2, 3],
+                                                 ["Whitened", "Quadratic", "Cubic"]):
+                        y = w2
+                        if degree:
+                            y = w2 - np.polyval(np.polyfit(w1, w2, degree), w1)
+                        ax.scatter(w1, y, c=np.arange(len(w1)), cmap="viridis", s=3, alpha=0.5)
+                        ax.set_title(f"{label} + {title}")
+                        ax.set_aspect("equal")
+                fig.tight_layout()
+                plt.show()
             
         subject_time = perf_counter() - subject_start
         print(f"UQ time for RID {rid}: {subject_time:.2f} seconds "
               f"({subject_time / 60:.2f} minutes)")
-        
-        # Plot joint distribution scatterplot
-        joint_draws = full_MCMC[burn_in::thinning]
-        print("Posterior correlation matrix:")
-        print(np.corrcoef(joint_draws.T))
 
-        fig, ax = plt.subplots(figsize=(5, 4))
-        sc = ax.scatter(joint_draws[:, 0], joint_draws[:, 1], c=np.arange(len(joint_draws)), cmap="viridis", s=5, alpha=0.6)
-        ax.scatter(initial[0], initial[1], color="red", marker="x", s=80, label="Optimized")
-        ax.set_xlabel(all_param_names[bio][para[0]])
-        ax.set_ylabel(all_param_names[bio][para[1]])
-        fig.colorbar(sc, ax=ax, label="Retained draw")
-        ax.legend()
-        plt.tight_layout()
-        plt.show()
-        
-        # Plot posterior geomtery
-        fig, axes = plt.subplots(2, 3, figsize=(13, 8))
-        chains = [full_MCMC[burn_in:], sampling_chain[burn_in:]]
-        labels = ["Original", "Log-log"]
-        for i, chain in enumerate(chains):
-
-            mu = chain.mean(axis=0)
-            S_test = np.cov(chain, rowvar=False)
-            L = np.linalg.cholesky(S_test)
-
-            W = np.linalg.solve(L, (chain - mu).T).T
-            w1, w2 = W[:, 0], W[:, 1]
-
-            coef2 = np.polyfit(w1, w2, 2)
-            coef3 = np.polyfit(w1, w2, 3)
-
-            for j, (y, title) in enumerate([(w2, "Whitened"), (w2 - np.polyval(coef2, w1), "Quadratic"), (w2 - np.polyval(coef3, w1), "Cubic")]):
-                ax = axes[i, j]
-                ax.scatter(w1, y, c=np.arange(len(w1)), cmap="viridis", s=3, alpha=0.5)
-                ax.set_title(f"{labels[i]} + {title}")
-                ax.set_aspect("equal")
-        fig.tight_layout()
-        plt.show()
 
     uq_time = perf_counter() - uq_start
     print(f"TOTAL UQ TIME: {uq_time:.2f} seconds "
