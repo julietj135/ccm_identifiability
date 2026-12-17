@@ -186,7 +186,7 @@ def optimize_subject(rid, subject, measurement_errs):
     filename = f"{rid}_fit.pdf"
     
     fig, ax = m.plot_subject_trajectories(subject, para_A, para_T, para_N)
-    fig.set_size_inches(6, 6)
+    fig.set_size_inches(4,4)
     for line in ax.get_lines():
         line.set_linewidth(2.5)
         line.set_markersize(14)
