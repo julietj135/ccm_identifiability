@@ -131,7 +131,7 @@ all_param_names = [[r'$K_{A_{\beta}}$',r'$\lambda_{A_{\beta}}$',r'$A_0$'],[r'$K_
 
 iterations = 30
 
-LOG_SCALE = False
+LOG_SCALE = True
 
 def log_likelihood_MALA(x, biomarker, data, age_data, additional_params, lambda_bio):
     if biomarker == 0:
