@@ -199,7 +199,7 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
     ax.tick_params(axis="both", labelsize=20)
     
     fig.tight_layout()
-    fig.savefig(Path("figures") / "model_fits" / "lambda_2000" / filename, format="pdf", dpi=300)
+    fig.savefig(Path("figures") / "model_fits" / "lambda_4000" / filename, format="pdf", dpi=300)
     # plt.show()
     plt.close(fig)
             
@@ -216,7 +216,7 @@ if __name__ == "__main__":
     RIDs = list(dict.fromkeys([*all_data["RID_train"]]))
     
     figures_dir = Path("figures")
-    (figures_dir / "model_fits" / "lambda_2000").mkdir(parents=True, exist_ok=True)
+    (figures_dir / "model_fits" / "lambda_4000").mkdir(parents=True, exist_ok=True)
         
     # Load previously saved optimization results
     previous = pd.read_excel(Path(check_path)).set_index("RID") if output.exists() else None
