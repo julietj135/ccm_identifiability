@@ -16,13 +16,14 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 
 output = Path("Parameters_PET_TRAIN_ICV_analytic.xlsx")
 output = Path("Parameters_PET_TRAIN_ICV_analytic_refit.xlsx")
+output = Path("Parameters_PET_TRAIN_ICV_analytic_increaseKbound.xlsx")
 columns = ["RID", "abeta_lambda", "tau_lambda", "neuro_lambda",
            "A0", "A1", "A2", "T0", "T1", "T2", "N0", "N1", "N2",
            "A_loss", "T_loss", "N_loss", "Tot", "num_A", "num_T", "num_N"]
 
-bnds = np.array(((0, 10), (0, 1), (0, .2),
-                 (0, 10), (0, 1), (0, 1),
-                 (0, 10), (0, 1), (0, 1)))
+bnds = np.array(((0, 20), (0, 1), (0, .2),
+                 (0, 20), (0, 1), (0, 1),
+                 (0, 20), (0, 1), (0, 1)))
 # abeta_lambda, tau_lambda, neuro_lambda = 1000, 1000, 1000
 iterations = 20
 
@@ -199,7 +200,7 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
     ax.tick_params(axis="both", labelsize=20)
     
     fig.tight_layout()
-    fig.savefig(Path("figures") / "model_fits" / "lambda_more" / filename, format="pdf", dpi=300)
+    fig.savefig(Path("figures") / "model_fits" / filename, format="pdf", dpi=300)
     # plt.show()
     plt.close(fig)
             
@@ -216,7 +217,7 @@ if __name__ == "__main__":
     RIDs = list(dict.fromkeys([*all_data["RID_train"]]))
     
     figures_dir = Path("figures")
-    (figures_dir / "model_fits" / "lambda_more").mkdir(parents=True, exist_ok=True)
+    (figures_dir / "model_fits").mkdir(parents=True, exist_ok=True)
         
     # Load previously saved optimization results
     previous = pd.read_excel(Path(check_path)).set_index("RID") if output.exists() else None
@@ -240,9 +241,8 @@ if __name__ == "__main__":
 
             for rid in RIDs:
                 filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
-                filename2 = figures_dir / "model_fits" / "lambda_4000" / f"{rid}_fit.pdf"
 
-                if (filename.is_file() and filename.stat().st_size > 0) or (filename2.is_file() and filename2.stat().st_size > 0):
+                if filename.is_file() and filename.stat().st_size > 0:
                     print(f"Skipping RID {rid}", flush=True)
                     continue
 
