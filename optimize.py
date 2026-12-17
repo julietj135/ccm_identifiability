@@ -247,7 +247,7 @@ if __name__ == "__main__":
                 lambdas = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
                 lambdas[0] = 1000
                 lambdas[1] = 1000
-                lambdas[2] = 2000
+                lambdas[2] = 1000
                 future = executor.submit(optimize_subject, rid, subjects[rid], measurement_errs, lambdas)
                 futures[future] = rid
 
@@ -288,7 +288,7 @@ if __name__ == "__main__":
                 lambdas = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
                 lambdas[0] = 1000
                 lambdas[1] = 1000
-                lambdas[2] = 2000
+                lambdas[2] = 1000
                 row = optimize_subject(rid, subjects[rid], measurement_errs, lambdas)
             except (KeyError, ValueError, RuntimeError, FloatingPointError) as error:
                 print(f"RID {rid} failed: {error}", flush=True)
