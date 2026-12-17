@@ -241,7 +241,7 @@ if __name__ == "__main__":
             for rid in RIDs:
                 filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
 
-                if (filename.is_file() and filename.stat().st_size > 0 and previous is not None and rid in previous.index and pd.notna(previous.loc[rid, "Tot"])):
+                if filename.is_file() and filename.stat().st_size > 0:
                     print(f"Skipping RID {rid}", flush=True)
                     continue
 
@@ -279,7 +279,7 @@ if __name__ == "__main__":
             filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
         
             # Skip previously fitted subjects
-            if (filename.is_file() and filename.stat().st_size > 0 and previous is not None and rid in previous.index and pd.notna(previous.loc[rid, "Tot"])):
+            if filename.is_file() and filename.stat().st_size > 0:
                 print(f"[{i}/{len(RIDs)}] Skipping RID {rid}", flush=True)
                 continue
         
