@@ -129,7 +129,7 @@ bnds = np.array(((0,1), (0,1), (0,1),
 
 all_param_names = [[r'$K_{A_{\beta}}$',r'$\lambda_{A_{\beta}}$',r'$A_0$'],[r'$K_{\tau_{\rho}}$',r'$\lambda_{\tau_{\rho}A_{\beta}}$',r'$\lambda_{\tau_{\rho}}$'],[r'$K_N$',r'$\lambda_{N\tau_{\rho}}$',r'$\lambda_N$']]
 
-LOG_SCALE = True
+LOG_SCALE = False
 
 def log_likelihood_MALA(x, biomarker, data, age_data, additional_params, lambda_bio):
     if biomarker == 0:
@@ -183,7 +183,8 @@ def fit_transform(samples, S):
     if rank < 4 or singular[-1] < 1e-8 * singular[0]:
         return None
 
-    return mu, L, coef
+    # return mu, L, coef
+    return mu, L, np.zeros(4)
 
 
 def forward_transform(z, mu, L, coef):
