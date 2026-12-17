@@ -238,7 +238,7 @@ if __name__ == "__main__":
             futures = {}
 
             for rid in RIDs:
-                filename = figures_dir / "model_fits" / "lambda_2000" / f"{rid}_fit.pdf"
+                filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
 
                 if (filename.is_file() and filename.stat().st_size > 0 and previous is not None and rid in previous.index and pd.notna(previous.loc[rid, "Tot"])):
                     print(f"Skipping RID {rid}", flush=True)
@@ -275,7 +275,7 @@ if __name__ == "__main__":
         for i, rid in enumerate(RIDs, 1):
             np.random.seed(42)
             print(f"[{i}/{len(RIDs)}] RID {rid}", flush=True)
-            filename = figures_dir / "model_fits" / "lambda_2000" / f"{rid}_fit.pdf"
+            filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
         
             # Skip previously fitted subjects
             if (filename.is_file() and filename.stat().st_size > 0 and previous is not None and rid in previous.index and pd.notna(previous.loc[rid, "Tot"])):
