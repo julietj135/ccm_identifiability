@@ -129,9 +129,7 @@ bnds = np.array(((0,1), (0,1), (0,1),
 
 all_param_names = [[r'$K_{A_{\beta}}$',r'$\lambda_{A_{\beta}}$',r'$A_0$'],[r'$K_{\tau_{\rho}}$',r'$\lambda_{\tau_{\rho}A_{\beta}}$',r'$\lambda_{\tau_{\rho}}$'],[r'$K_N$',r'$\lambda_{N\tau_{\rho}}$',r'$\lambda_N$']]
 
-iterations = 30
-
-LOG_SCALE = True
+LOG_SCALE = False
 
 def log_likelihood_MALA(x, biomarker, data, age_data, additional_params, lambda_bio):
     if biomarker == 0:
@@ -620,48 +618,50 @@ if __name__ == "__main__" and args.run_uq:
         subject_time = perf_counter() - subject_start
         print(f"UQ time for RID {rid}: {subject_time:.2f} seconds "
               f"({subject_time / 60:.2f} minutes)")
+        
+        # Plot joint distribution scatterplot
+        joint_draws = full_MCMC[burn_in::thinning]
+        print("Posterior correlation matrix:")
+        print(np.corrcoef(joint_draws.T))
+
+        fig, ax = plt.subplots(figsize=(5, 4))
+        sc = ax.scatter(joint_draws[:, 0], joint_draws[:, 1], c=np.arange(len(joint_draws)), cmap="viridis", s=5, alpha=0.6)
+        ax.scatter(initial[0], initial[1], color="red", marker="x", s=80, label="Optimized")
+        ax.set_xlabel(all_param_names[bio][para[0]])
+        ax.set_ylabel(all_param_names[bio][para[1]])
+        fig.colorbar(sc, ax=ax, label="Retained draw")
+        ax.legend()
+        plt.tight_layout()
+        plt.show()
+        
+        # Plot posterior geomtery
+        fig, axes = plt.subplots(2, 3, figsize=(13, 8))
+        chains = [full_MCMC[burn_in:], sampling_chain[burn_in:]]
+        labels = ["Original", "Log-log"]
+        for i, chain in enumerate(chains):
+
+            mu = chain.mean(axis=0)
+            S_test = np.cov(chain, rowvar=False)
+            L = np.linalg.cholesky(S_test)
+
+            W = np.linalg.solve(L, (chain - mu).T).T
+            w1, w2 = W[:, 0], W[:, 1]
+
+            coef2 = np.polyfit(w1, w2, 2)
+            coef3 = np.polyfit(w1, w2, 3)
+
+            for j, (y, title) in enumerate([(w2, "Whitened"), (w2 - np.polyval(coef2, w1), "Quadratic"), (w2 - np.polyval(coef3, w1), "Cubic")]):
+                ax = axes[i, j]
+                ax.scatter(w1, y, c=np.arange(len(w1)), cmap="viridis", s=3, alpha=0.5)
+                ax.set_title(f"{labels[i]} + {title}")
+                ax.set_aspect("equal")
+        fig.tight_layout()
+        plt.show()
 
     uq_time = perf_counter() - uq_start
     print(f"TOTAL UQ TIME: {uq_time:.2f} seconds "
           f"({uq_time / 60:.2f} minutes, {uq_time / 3600:.2f} hours)")
     
-    # Plot joint distribution scatterplot
-    joint_draws = full_MCMC[burn_in::thinning]
-    print("Posterior correlation matrix:")
-    print(np.corrcoef(joint_draws.T))
-
-    fig, ax = plt.subplots(figsize=(5, 4))
-    sc = ax.scatter(joint_draws[:, 0], joint_draws[:, 1], c=np.arange(len(joint_draws)), cmap="viridis", s=5, alpha=0.6)
-    ax.scatter(initial[0], initial[1], color="red", marker="x", s=80, label="Optimized")
-    ax.set_xlabel(all_param_names[bio][para[0]])
-    ax.set_ylabel(all_param_names[bio][para[1]])
-    fig.colorbar(sc, ax=ax, label="Retained draw")
-    ax.legend()
-    plt.tight_layout()
-    plt.show()
     
-    # Plot posterior geomtery
-    fig, axes = plt.subplots(2, 3, figsize=(13, 8))
-    chains = [full_MCMC[burn_in:], sampling_chain[burn_in:]]
-    labels = ["Original", "Log-log"]
-    for i, chain in enumerate(chains):
-
-        mu = chain.mean(axis=0)
-        S_test = np.cov(chain, rowvar=False)
-        L = np.linalg.cholesky(S_test)
-
-        W = np.linalg.solve(L, (chain - mu).T).T
-        w1, w2 = W[:, 0], W[:, 1]
-
-        coef2 = np.polyfit(w1, w2, 2)
-        coef3 = np.polyfit(w1, w2, 3)
-
-        for j, (y, title) in enumerate([(w2, "Whitened"), (w2 - np.polyval(coef2, w1), "Quadratic"), (w2 - np.polyval(coef3, w1), "Cubic")]):
-            ax = axes[i, j]
-            ax.scatter(w1, y, c=np.arange(len(w1)), cmap="viridis", s=3, alpha=0.5)
-            ax.set_title(f"{labels[i]} + {title}")
-            ax.set_aspect("equal")
-    fig.tight_layout()
-    plt.show()
         
 
