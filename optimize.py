@@ -15,13 +15,14 @@ import identifiability
 from identifiability import save_figure, save_plot_data
 
 output = Path("Parameters_PET_TRAIN_ICV_analytic.xlsx")
-columns = ["RID", "A0", "A1", "A2", "T0", "T1", "T2", "N0", "N1", "N2",
+output = Path("Parameters_PET_TRAIN_ICV_analytic_refit.xlsx")
+columns = ["RID", "abeta_lambda", "tau_lambda", "neuro_lambda",
+           "A0", "A1", "A2", "T0", "T1", "T2", "N0", "N1", "N2",
            "A_loss", "T_loss", "N_loss", "Tot", "num_A", "num_T", "num_N"]
 
 bnds = np.array(((0, 10), (0, 1), (0, .2),
                  (0, 10), (0, 1), (0, 1),
                  (0, 10), (0, 1), (0, 1)))
-abeta_epsilon, tau_tol, neuro_epsilon = 2e-7, 1e-6, 2e-10
 # abeta_lambda, tau_lambda, neuro_lambda = 1000, 1000, 1000
 iterations = 20
 
@@ -73,14 +74,16 @@ def fit(objective, args, bounds, starts, epsilon, measurement_errs, rng=None):
             ]
 
         initials = np.clip(initials, bounds[:, 0], bounds[:, 1])
-        initial_loss = loss(initials)
-    
-        if initial_loss < minloss and initial_loss < 1e30:
-            best = initials.copy()
-            minloss = initial_loss
-            status = "Initial guess retained"
-    
+        
         try:
+            initial_loss = loss(initials)
+        
+            if initial_loss < minloss and initial_loss < 1e30:
+                best = initials.copy()
+                minloss = initial_loss
+                status = "Initial guess retained"
+    
+    
         # if objective is m.para_est_obj_T:
         #     res = opt.minimize(loss, initials, method="trust-constr",
         #                        bounds=bounds, tol=epsilon,
@@ -92,11 +95,8 @@ def fit(objective, args, bounds, starts, epsilon, measurement_errs, rng=None):
         #         bounds=bounds, epsilon=epsilon, maxiter=500)
         #     success, message = info["warnflag"] == 0, info["task"]
         
-            res = opt.least_squares(
-                residuals, initials, bounds=bounds.T,
-                method="trf", x_scale="jac", max_nfev=500
-            )
-        
+            res = opt.least_squares(residuals, initials, bounds=bounds.T, method="trf", x_scale="jac",
+                ftol=1e-10, xtol=1e-10, gtol=1e-10, max_nfev=500)            
             x, success, message = res.x, res.success, res.message
         
         except (ValueError, RuntimeError, FloatingPointError,
@@ -106,7 +106,8 @@ def fit(objective, args, bounds, starts, epsilon, measurement_errs, rng=None):
 
         if not np.all((x >= bounds[:, 0]) & (x <= bounds[:, 1])):
             continue
-        value = loss(x)
+        # value = loss(x)
+        value = 2 * res.cost
         if value < minloss and value < 1e30:
             best, minloss = x.copy(), value
             status = None if success else message
@@ -205,8 +206,7 @@ def optimize_subject(rid, subject, measurement_errs):
 
 
 if __name__ == "__main__":
-    # all_data = load_data(training_path="Parameters_PET_TRAIN_ICV_analytic.xlsx")
-    all_data = load_data()
+    all_data = load_data(training_path="Parameters_PET_TRAIN_ICV_analytic.xlsx")
     subjects = all_data["subjects"]
     df4 = all_data["df4"].set_index("RID")
     
@@ -232,7 +232,7 @@ if __name__ == "__main__":
     for i, rid in enumerate(RIDs, 1):
         np.random.seed(42)
         print(f"[{i}/{len(RIDs)}] RID {rid}", flush=True)
-        filename = figures_dir / "model_fits" / "lambda_2000" / f"{rid}_fit.pdf"
+        filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
     
         # Skip previously fitted subjects
         if filename.is_file() and filename.stat().st_size > 0:
@@ -241,18 +241,18 @@ if __name__ == "__main__":
             if previous is not None and rid in previous.index:
                 rows.append([rid, *previous.loc[rid].tolist()])
             else:
-                rows.append([rid] + [np.nan] * 16)
+                rows.append([rid] + [np.nan] * (len(columns) - 1))
     
             continue
     
         try:
             abeta_lambda, tau_lambda, neuro_lambda = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
-            
+            abeta_lambda, tau_lambda, neuro_lambda = 1000, 1000, 1000
             row = optimize_subject(rid, subjects[rid], measurement_errs)
         except (KeyError, ValueError, RuntimeError, FloatingPointError) as error:
             print(f"RID {rid} failed: {error}", flush=True)
             failed.append(rid)
-            row = [rid] + [np.nan] * 16
+            row = [rid] + [np.nan] * (len(columns) - 1)
     
         rows.append(row)
 
