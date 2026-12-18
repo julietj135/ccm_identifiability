@@ -1,5 +1,6 @@
 """Refit A, T and N for all subjects. Run from the ccm_identifiability folder."""
 
+import argparse
 import random
 from pathlib import Path
 
@@ -20,9 +21,9 @@ columns = ["RID", "abeta_lambda", "tau_lambda", "neuro_lambda",
            "A0", "A1", "A2", "T0", "T1", "T2", "N0", "N1", "N2",
            "A_loss", "T_loss", "N_loss", "Tot", "num_A", "num_T", "num_N"]
 
-bnds = np.array(((0, 100), (0, 1), (0, .2),
-                 (0, 100), (0, 1), (0, 1),
-                 (0, 100), (0, 1), (0, 1)))
+bnds = np.array(((0, 10), (0, 1), (0, .2),
+                 (0, 10), (0, 1), (0, 1),
+                 (0, 10), (0, 1), (0, 1)))
 # abeta_lambda, tau_lambda, neuro_lambda = 1000, 1000, 1000
 iterations = 20
 
@@ -118,7 +119,6 @@ def fit(objective, args, bounds, starts, measurement_errs, rng=None):
         print(objective.__name__, "best fit has optimizer warning:", status, flush=True)
     return best, minloss
 
-
 def optimize_subject(rid, subject, measurement_errs, lambdas):
     abeta_lambda, tau_lambda, neuro_lambda = lambdas
     m.scale = False
@@ -168,6 +168,7 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
         (1.0, 1e-5, 0.4),
         (2.0, 0.01, 0.1)
     ]
+    
     para_T, loss_T = fit(m.para_est_obj_T, (para_A, pt, apt, tau_lambda), bnds[3:6], starts_T, measurement_errs, rng=random.Random(int(rid)))
     print(f"RID {rid} para_T: {para_T}, with loss {loss_T}")
     
@@ -200,26 +201,33 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
     
     fig.tight_layout()
     fig.savefig(Path("figures") / "model_fits" / "lambda_more" / filename, format="pdf", dpi=300)
-    # plt.show()
+    plt.show()
     plt.close(fig)
             
     return [rid, abeta_lambda, tau_lambda, neuro_lambda, *para_A, *para_T, *para_N, loss_A, loss_T, loss_N, loss_A + loss_T + loss_N, len(ab), len(pt), len(nn)]
 
-
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--PARALLELIZE", type=str.lower, choices=("true", "false"),
+                        default="false", help="Run subjects in parallel (default: false)")
+    parser.add_argument("--RID_user", "--RID", type=int, nargs="+",
+                        help="Refit these RIDs even if plots exist, without writing Excel files")
+    args = parser.parse_args()
+    PARALLELIZE = args.PARALLELIZE == "true"
+    selected = args.RID_user is not None
+
     check_path = "Parameters_PET_TRAIN_ICV_analytic.xlsx"
     all_data = load_data(training_path=check_path)
     subjects = all_data["subjects"]
     df4 = all_data["df4"].set_index("RID")
     
-    # Preserve training workbook order, then include any additional PET subjects.
-    RIDs = list(dict.fromkeys([*all_data["RID_train"]]))
+    RIDs = list(dict.fromkeys(args.RID_user if selected else all_data["RID_train"]))
     
     figures_dir = Path("figures")
-    (figures_dir / "model_fits").mkdir(parents=True, exist_ok=True)
+    (figures_dir / "model_fits" / "lambda_more").mkdir(parents=True, exist_ok=True)
         
     # Load previously saved optimization results
-    previous = pd.read_excel(Path(check_path)).set_index("RID") if output.exists() else None
+    previous = pd.read_excel(Path(check_path)).set_index("RID") if not selected and output.exists() else None
     
     # Calculate rescaled measurement error
     sigma_A = all_data["sigma_A"]/(all_data["AB_upper"]-all_data["AB_lower"])
@@ -230,7 +238,6 @@ if __name__ == "__main__":
     rows = []
     failed = []
     
-    PARALLELIZE = True
     
     if PARALLELIZE:
         n_workers = int(os.environ.get("SLURM_CPUS_PER_TASK", 1))
@@ -243,7 +250,7 @@ if __name__ == "__main__":
                 filename2 = figures_dir / "model_fits" / "lambda_4000" / f"{rid}_fit.pdf"
                 filename3 = figures_dir / "model_fits" / "lambda_more" / f"{rid}_fit.pdf"
 
-                if (filename.is_file() and filename.stat().st_size > 0) or (filename2.is_file() and filename2.stat().st_size > 0) or (filename3.is_file() and filename3.stat().st_size > 0):
+                if not selected and ((filename.is_file() and filename.stat().st_size > 0) or (filename2.is_file() and filename2.stat().st_size > 0) or (filename3.is_file() and filename3.stat().st_size > 0)):
                     print(f"Skipping RID {rid}", flush=True)
                     continue
 
@@ -264,6 +271,8 @@ if __name__ == "__main__":
                     failed.append(rid)
                     continue
 
+                if selected:
+                    continue
                 rows.append(row)
                 results = pd.DataFrame(rows, columns=columns).set_index("RID")
 
@@ -281,18 +290,21 @@ if __name__ == "__main__":
             filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
         
             # Skip previously fitted subjects
-            if filename.is_file() and filename.stat().st_size > 0:
+            if not selected and filename.is_file() and filename.stat().st_size > 0:
                 print(f"[{i}/{len(RIDs)}] Skipping RID {rid}", flush=True)
                 continue
         
             try:
                 lambdas = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
+                print(f"RID {rid} lambdas: {lambdas}")
                 row = optimize_subject(rid, subjects[rid], measurement_errs, lambdas)
             except (KeyError, ValueError, RuntimeError, FloatingPointError) as error:
                 print(f"RID {rid} failed: {error}", flush=True)
                 failed.append(rid)
                 row = [rid] + [np.nan] * (len(columns) - 1)
         
+            if selected:
+                continue
             rows.append(row)
 
             results = pd.DataFrame(rows, columns=columns).set_index("RID")
@@ -304,6 +316,5 @@ if __name__ == "__main__":
             results.reindex(RIDs).to_excel(temp, columns=columns[1:])
             temp.replace(output)
 
-    print("Saved", output, flush=True)
-    if failed:
-        raise RuntimeError(f"Review blank rows for RIDs {failed}")
+    if not selected:
+        print("Saved", output, flush=True)

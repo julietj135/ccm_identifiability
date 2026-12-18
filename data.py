@@ -37,9 +37,9 @@ def load_data(
     df["datetimes"] = pd.to_datetime(df.EXAMDATE, format="%m/%d/%y", errors="coerce")
 
     raw_ratio = df.HIPPOCAMPUS_VOLUME / df.ICV
-    r_lower, r_upper = raw_ratio.quantile([0.025, 0.975])
-    AB_lower, AB_upper = df.SUMMARY_SUVR.quantile([0.025, 0.975])
-    T_lower, T_upper = df.META_TEMPORAL_SUVR.quantile([0.025, 0.975])
+    r_lower, r_upper = raw_ratio.quantile([0.05, 0.97])
+    AB_lower, AB_upper = df.SUMMARY_SUVR.quantile([0.05, 0.95])
+    T_lower, T_upper = df.META_TEMPORAL_SUVR.quantile([0.05, 0.95])
     
     # Scale by quantiles
     N = 1 - (raw_ratio - r_lower) / (r_upper - r_lower)
