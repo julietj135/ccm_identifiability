@@ -151,7 +151,7 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
             A0 = K / (1 + (K - 1) * np.exp(100 * rate * K))
             if 1e-30 <= A0 <= 0.2:
                 starts_A.append((K, rate, np.log(A0)))
-    # Keep the existing ±50% randomized restarts
+    # Keep the existing +-50% randomized restarts
     starts_A += [None] * iterations
     
     para_A, loss_A = fit(objective_A, (ab, aab, abeta_lambda), bounds_A, starts_A, measurement_errs, rng=random.Random(int(rid)))
