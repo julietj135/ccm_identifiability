@@ -199,7 +199,7 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
     ax.tick_params(axis="both", labelsize=20)
     
     fig.tight_layout()
-    fig.savefig(Path("figures") / "model_fits" / filename, format="pdf", dpi=300)
+    fig.savefig(Path("figures") / "model_fits" / "lambda_more" / filename, format="pdf", dpi=300)
     # plt.show()
     plt.close(fig)
             
@@ -240,15 +240,14 @@ if __name__ == "__main__":
 
             for rid in RIDs:
                 filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
+                filename2 = figures_dir / "model_fits" / "lambda_4000" / f"{rid}_fit.pdf"
+                filename3 = figures_dir / "model_fits" / "lambda_more" / f"{rid}_fit.pdf"
 
-                if filename.is_file() and filename.stat().st_size > 0:
+                if (filename.is_file() and filename.stat().st_size > 0) or (filename2.is_file() and filename2.stat().st_size > 0) or (filename3.is_file() and filename3.stat().st_size > 0):
                     print(f"Skipping RID {rid}", flush=True)
                     continue
 
                 lambdas = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
-                lambdas[0] = 1000
-                lambdas[1] = 1000
-                lambdas[2] = 1000
                 print(f"RID {rid} lambdas: {lambdas}")
                 future = executor.submit(optimize_subject, rid, subjects[rid], measurement_errs, lambdas)
                 futures[future] = rid
