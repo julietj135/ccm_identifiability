@@ -16,14 +16,13 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 
 output = Path("Parameters_PET_TRAIN_ICV_analytic.xlsx")
 output = Path("Parameters_PET_TRAIN_ICV_analytic_refit.xlsx")
-output = Path("Parameters_PET_TRAIN_ICV_analytic_increaseKbound.xlsx")
 columns = ["RID", "abeta_lambda", "tau_lambda", "neuro_lambda",
            "A0", "A1", "A2", "T0", "T1", "T2", "N0", "N1", "N2",
            "A_loss", "T_loss", "N_loss", "Tot", "num_A", "num_T", "num_N"]
 
-bnds = np.array(((0, 20), (0, 1), (0, .2),
-                 (0, 20), (0, 1), (0, 1),
-                 (0, 20), (0, 1), (0, 1)))
+bnds = np.array(((0, 100), (0, 1), (0, .2),
+                 (0, 100), (0, 1), (0, 1),
+                 (0, 100), (0, 1), (0, 1)))
 # abeta_lambda, tau_lambda, neuro_lambda = 1000, 1000, 1000
 iterations = 20
 
@@ -136,9 +135,9 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
             print(f"RID {rid}: no {name} observations, terminal penalty only", flush=True)
 
     # The analytical amyloid formula divides by A(0) and is singular at K = 0.
-    bounds_A = np.array([[1e-10, 10],
-                         [0, 1],
-                         [np.log(1e-30), np.log(0.2)]])
+    bounds_A = bnds[:3].copy()
+    bounds_A[0, 0] = 1e-10
+    bounds_A[2] = [np.log(1e-30), np.log(0.2)]
 
     def objective_A(x, ab, aab, abeta_lambda):
         params = x.copy()
@@ -247,6 +246,9 @@ if __name__ == "__main__":
                     continue
 
                 lambdas = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
+                lambdas[0] = 1000
+                lambdas[1] = 1000
+                lambdas[2] = 1000
                 print(f"RID {rid} lambdas: {lambdas}")
                 future = executor.submit(optimize_subject, rid, subjects[rid], measurement_errs, lambdas)
                 futures[future] = rid
