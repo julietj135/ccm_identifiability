@@ -34,7 +34,6 @@ all_data = load_data()
 # Source tables and parameter workbooks
 df0 = all_data["df0"]          # ADNIMERGE clinical table
 df = all_data["df"]            # PET and hippocampal measurements
-df4 = all_data["df4"]          # Training parameter table
 df5 = all_data["df5"]          # Identifiability and fitted parameters
 df_fig = all_data["df_fig"]    # Identifiability colormap
 uq_params = all_data["uq_params"]
@@ -74,28 +73,16 @@ cn_rid = all_data["cn_rid"]
 mci_rid = all_data["mci_rid"]
 ad_rid = all_data["ad_rid"]
 
-#%%
 
 import argparse
 
 RID_user = [680]
 BIO_user = [2]
 sampling_only = False
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Select subjects and biomarkers for joint MALA.")
-    parser.add_argument("--RID_user", nargs="+", type=int, metavar="RID",
-                        help="One or more space-separated subject RIDs.")
-    parser.add_argument("--BIO_user", nargs="+", type=int, choices=[0, 1, 2],
-                        help="0 amyloid, 1 tau, 2 neurodegeneration (default 2).")
-    parser.add_argument("--run_uq", action="store_true",
-                        help="Run uncertainty quantification analysis")
-    args = parser.parse_args()
-    sampling_only = args.RID_user is not None or args.BIO_user is not None
-    RID_user = args.RID_user or RID_user
-    BIO_user = args.BIO_user or BIO_user
+ 
 
 #%%
+
 
 ############ UNCERTAINTY QUANTIFICATION
 
@@ -115,13 +102,6 @@ from data import *
 uq_params = load_uq_params()
 all_data["uq_params"] = uq_params 
 
-import identifiability
-from identifiability import save_figure, save_plot_data
-
-figures_dir = Path("figures_loglog_poly")
-identifiability.figures_dir = figures_dir
-m.scale = True
-
 # parameters have been scaled to (0,1)
 bnds = np.array(((0,1), (0,1), (0,1), 
                   (0,1), (0,1), (0,1), 
@@ -129,7 +109,7 @@ bnds = np.array(((0,1), (0,1), (0,1),
 
 all_param_names = [[r'$K_{A_{\beta}}$',r'$\lambda_{A_{\beta}}$',r'$A_0$'],[r'$K_{\tau_{\rho}}$',r'$\lambda_{\tau_{\rho}A_{\beta}}$',r'$\lambda_{\tau_{\rho}}$'],[r'$K_N$',r'$\lambda_{N\tau_{\rho}}$',r'$\lambda_N$']]
 
-LOG_SCALE = False
+iterations = 30
 
 def log_likelihood_MALA(x, biomarker, data, age_data, additional_params, lambda_bio):
     if biomarker == 0:
@@ -141,7 +121,9 @@ def log_likelihood_MALA(x, biomarker, data, age_data, additional_params, lambda_
 
     return loglik/(-2)
 
-def logpost(x, biomarker, data, age_data, additional_params, param_num, optimal_vars, scale, bnds, df5, lambda_bio):
+def logpost(x, biomarker, data, 
+            age_data, additional_params, 
+            param_num, optimal_vars, scale, bnds, df5, lambda_bio):
     
     x = np.asarray(x, dtype=float).reshape(-1)
     center = optimal_vars[biomarker][param_num]
@@ -159,114 +141,186 @@ def logpost(x, biomarker, data, age_data, additional_params, param_num, optimal_
     
     return loglik + logprior
 
-def rate_mask(biomarker, param_num):
-    # A has one rate and an already log-scaled A0. T and N have two rates.
-    return np.isin(param_num, [1] if biomarker == 0 else [1, 2])
+def loglik_approxgrad(x, biomarker, data, age_data, optimal_vars, param_num, additional_params, lambda_bio):
+    grad = np.zeros((len(x),1))
+    # eps = np.array([1e-14,1e-14,1e-14])
+    eps = np.array([1e-6,1e-6,1e-6])
+    for i, j in zip(np.arange(len(x)), param_num):
+        x_plus, x_minus = optimal_vars[biomarker].copy(), optimal_vars[biomarker].copy()
+        for k, l in zip(np.arange(len(x)), param_num):
+            x_plus[l] = x.T[0][k]
+            x_minus[l] = x.T[0][k]
+        x_plus[j] += eps[i]
+        x_minus[j] -= eps[i]
+        y_plus = log_likelihood_MALA(x_plus, biomarker, data, age_data, additional_params, lambda_bio)
+        y_minus = log_likelihood_MALA(x_minus, biomarker, data, age_data, additional_params, lambda_bio)
+        grad[i] = (y_plus-y_minus)/(2*eps[i])
 
-def rate_mask_none(biomarker, param_num):
-    return np.zeros(len(param_num), dtype=bool)
+    return grad
 
-def model_coordinates(z, mask):
-    x = np.array(z, dtype=float, copy=True)
-    with np.errstate(over="ignore", under="ignore"):
-        x[..., mask] = np.exp(x[..., mask])
-    return x
+def lgradient(x, biomarker, data, 
+            age_data, additional_params, 
+            param_num, optimal_vars, scale, df5, lambda_bio):
+    
+    loglik_gr = loglik_approxgrad(x, biomarker, data, age_data, optimal_vars, param_num, additional_params, lambda_bio)
+    
+    ##### Gaussian prior
+    sigma = np.eye(len(x))*scale
+    center = np.array(optimal_vars[biomarker][param_num]).reshape(-1,1)
+    prior_gr = -np.matmul(np.linalg.inv(sigma),(x-center))
+    
+    ##### Truncated gradient (Atchadé 2006, Eq. 2.1)
+    grad = loglik_gr + prior_gr
+    delta = 1000  # Maximum gradient norm
+    grad = grad * delta / max(delta, np.linalg.norm(grad))
+    
+    return grad
 
+def MALA(num_samples, burn_in, epsilon, S,
+         biomarker, data, bnds, param_num,
+         age_data, additional_params, optimal_vars, scale, initial, p, df5, lambda_bio
+         ):
+    out = np.zeros((num_samples, p))
+    params = np.array(initial).reshape((p,1))
+    # epsilon = epsilon.reshape((p,1)) # coord MCMC
+    epsilon = float(epsilon) # full MCMC
+    
+    A = cholesky(S, lower=True)
+    S1 = np.linalg.inv(S)
+    
+    lgrad = S @ lgradient(params, biomarker, data, 
+                age_data, additional_params, param_num, optimal_vars, scale, df5, lambda_bio)
 
-def fit_transform(samples, S):
-    mu = samples.mean(axis=0)
-    L = np.linalg.cholesky(S)
-    w = np.linalg.solve(L, (samples - mu).T).T
-    # Cubic fit
-    design = np.column_stack((w[:, 0]**3, w[:, 0]**2, w[:, 0], np.ones(len(w))))
-    coef, _, rank, singular = np.linalg.lstsq(design, w[:, 1], rcond=None)
-    if rank < 4 or singular[-1] < 1e-8 * singular[0]:
-        return None
+    logp = logpost(params, biomarker, data, 
+                age_data, additional_params, param_num, 
+                optimal_vars, scale, bnds, df5, lambda_bio)
 
-    # return mu, L, coef
-    return mu, L, np.zeros(4)
-
-
-def forward_transform(z, mu, L, coef):
-    """Model sampling coordinates z -> whitened w -> poly residual u."""
-    u = np.linalg.solve(L, (np.asarray(z) - mu).T).T
-    u[..., 1] -= np.polyval(coef, u[..., 0])
-    return u
-
-
-def inverse_transform(u, mu, L, coef):
-    """Invert the shear and whitening for a single proposal or a matrix of draws."""
-    w = np.array(u, dtype=float, copy=True)
-    w[..., 1] += np.polyval(coef, w[..., 0])
-    return mu + w @ L.T
-
-
-def MALA(num_samples, burn_in, epsilon, S, biomarker, data, bnds, param_num,
-         age_data, additional_params, optimal_vars, scale, initial, p, df5, lambda_bio, transform=None):
-    """Run in z for initial warmup or in u when a frozen transform is supplied."""
-    mask = (rate_mask(biomarker, param_num) if LOG_SCALE else rate_mask_none(biomarker, param_num))
-    state = np.asarray(initial, dtype=float).reshape(p).copy()
-    A = np.linalg.cholesky(S)
-    precision = np.linalg.inv(S)
-    sigma2 = float(epsilon)**2
-
-    def target(v):
-        # Inverse shear has determinant 1. The fixed det(L) cancels in MH.
-        log_coords = v if transform is None else inverse_transform(v, *transform)
-        x = model_coordinates(log_coords, mask)
-        if not np.all((x > bnds[:, 0]) & (x < bnds[:, 1])):
-            return -np.inf
-        lp = logpost(x, biomarker, data, age_data, additional_params,
-                     param_num, optimal_vars, scale, bnds, df5, lambda_bio)
-        # Preserve the prior in model coordinates. Add log |dx/dz| once.
-        return float(lp) + log_coords[mask].sum()
-
-    def drift(v, lp):
-        # Differentiate the complete transformed target, including the Jacobian.
-        grad = np.zeros(p)
-        for i in range(p):
-            h = 1e-6
-            step = np.zeros(p)
-            step[i] = h
-            plus, minus = target(v + step), target(v - step)
-            if np.isfinite(plus) and np.isfinite(minus):
-                grad[i] = (plus - minus) / (2 * h)
-            elif np.isfinite(plus):
-                grad[i] = (plus - lp) / h
-            elif np.isfinite(minus):
-                grad[i] = (lp - minus) / h
-        grad *= 1000.0 / max(1000.0, np.linalg.norm(grad))
-        return 0.5 * sigma2 * (S @ grad)
-
-    lp = target(state)
-    if not np.isfinite(lp):
-        raise ValueError("Invalid MALA start. Check model bounds and likelihood.")
-    shift = drift(state, lp)
-    out = np.empty((num_samples, p))
+    # sigma2 = epsilon**2 / p**(1 / 3) # coord MCMC
+    sigma2 = epsilon**2 # full MCMC
+    sigma = np.sqrt(sigma2)
+    
     counts = 0
+    acceptance_rate = 0
     for rn in tqdm(range(burn_in + num_samples), desc="MCMC Sampling Progress"):
-        noise = epsilon * (A @ np.random.normal(size=p))
-        proposal = state + shift + noise
-        new_lp = target(proposal)
-        if np.isfinite(new_lp):
-            new_shift = drift(proposal, new_lp)
-            reverse = state - proposal - new_shift
-            log_alpha = new_lp - lp + (noise @ precision @ noise - reverse @ precision @ reverse) / (2 * sigma2)
-            if np.log1p(-np.random.random()) < log_alpha:
-                state, lp, shift = proposal, new_lp, new_shift
-                if rn >= burn_in:
-                    counts += 1
+        new_params = params + sigma2 / 2 * lgrad + sigma * (A @ np.random.normal(size=p)[:, np.newaxis])
+
+        logpnew = logpost(new_params, biomarker, data, 
+                    age_data, additional_params, param_num, 
+                    optimal_vars, scale, bnds, df5, lambda_bio)
+        lgrad_new = S @ lgradient(new_params, biomarker, data, 
+                    age_data, additional_params, param_num, optimal_vars, scale, df5, lambda_bio)
+        
+        diffold = params - new_params - sigma2 / 2 * lgrad_new
+        diffnew = new_params - params - sigma2 / 2 * lgrad
+        
+        qold = -diffold.T @ S1 @ diffold / (2 * sigma2)
+        qnew = -diffnew.T @ S1 @ diffnew / (2 * sigma2)
+        
+        exp_ = (logpnew - logp + (qold - qnew).sum()).astype(float)
+        
+        alpha = np.min([np.ones(exp_.shape),np.exp(exp_)],axis=0)
+        
+        if np.all(np.random.uniform() < alpha) and np.all(new_params > bnds[:,0].reshape((p,1))) and np.all(new_params < bnds[:,1].reshape((p,1))):
+            logp = logpnew
+            lgrad = lgrad_new
+            params = new_params
+                        
+            if rn >= burn_in:
+                counts+=1
+                    
         if rn >= burn_in:
-            out[rn - burn_in] = state
+            out[rn - burn_in, :] = params.flatten()
+
+    # return out[out != 0], counts # coord MCMC
     return out, counts
 
 
+def MALA_continue(num_samples, counts, epsilon, S,
+         biomarker, data, bnds, param_num,
+         age_data, additional_params, optimal_vars, scale, initial, p, df5, lambda_bio
+         ):
+    out = np.zeros((num_samples, p))
+    params = np.array(initial).reshape((p,1))
+    epsilon = epsilon.reshape((p,1))
+    
+    lgrad = S @ lgradient(params, biomarker, data, 
+                age_data, additional_params, param_num, optimal_vars, scale, df5, lambda_bio)
+
+    logp = logpost(params, biomarker, data, 
+                age_data, additional_params, param_num, 
+                optimal_vars, scale, bnds, df5, lambda_bio)
+    
+    A = cholesky(S, lower=True)
+    S1 = np.linalg.inv(S)
+
+    sigma2 = epsilon**2 / p**(1 / 3)
+    sigma = np.sqrt(sigma2)
+    
+    for rn in tqdm(range(num_samples), desc="MCMC Sampling Progress"):
+        new_params = params + sigma2 / 2 * lgrad + sigma * (A @ np.random.normal(size=p)[:, np.newaxis])
+
+        logpnew = logpost(new_params, biomarker, data, 
+                    age_data, additional_params, param_num, 
+                    optimal_vars, scale, bnds, df5, lambda_bio)
+        lgrad_new = S @ lgradient(new_params, biomarker, data, 
+                    age_data, additional_params, param_num, optimal_vars, scale, df5, lambda_bio)
+        
+        diffold = params - new_params - sigma2 / 2 * lgrad_new
+        diffnew = new_params - params - sigma2 / 2 * lgrad      
+        qold = -diffold.T @ S1 @ diffold / (2 * sigma2)
+        qnew = -diffnew.T @ S1 @ diffnew / (2 * sigma2) 
+        exp_ = (logpnew - logp + (qold - qnew).sum()).astype(float)
+        alpha = np.min([np.ones(exp_.shape),np.exp(exp_)],axis=0)
+        
+        if np.all(np.random.uniform() < alpha) and np.all(new_params > bnds[:,0].reshape((p,1))) and np.all(new_params < bnds[:,1].reshape((p,1))):
+            logp = logpnew
+            lgrad = lgrad_new
+            params = new_params
+                        
+            counts+=1
+            out[rn, :] = params.flatten()
+
+    return out[out != 0], counts
+
+figures_dir = Path("figures")
 for folder in ("autocorrelations", "posteriors", "traces", "uncertainties"):
     (figures_dir / folder).mkdir(parents=True, exist_ok=True)
 
+def save_figure(fig, folder, filename):
+    for ax in fig.axes:
+        ax.xaxis.label.set_fontsize(18)
+        ax.yaxis.label.set_fontsize(18)
+        ax.title.set_fontsize(18)
+        ax.tick_params(axis="both", labelsize=16)
+        ax.xaxis.get_offset_text().set_fontsize(16)
+        ax.yaxis.get_offset_text().set_fontsize(16)
+
+        legend = ax.get_legend()
+        if legend is not None:
+            for text in legend.get_texts():
+                text.set_fontsize(13)
+
+    fig.tight_layout()
+    fig.savefig(figures_dir / folder / filename, format="pdf", dpi=300)
+    
+def save_plot_data(folder, filename, **arrays):
+    path = (figures_dir / folder / filename).with_suffix(".npz")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(path, **arrays)
+
 RID_iden = uq_params.index.to_numpy()
 
-if __name__ == "__main__" and args.run_uq:
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Select subjects and biomarkers for joint MALA.")
+    parser.add_argument("--RID_user", nargs="+", type=int, metavar="RID",
+                        help="One or more space-separated subject RIDs.")
+    parser.add_argument("--BIO_user", nargs="+", type=int, choices=[0, 1, 2],
+                        help="0 amyloid, 1 tau, 2 neurodegeneration (default 2).")
+    args = parser.parse_args()
+    sampling_only = args.RID_user is not None or args.BIO_user is not None
+    RID_user = args.RID_user or RID_user
+    BIO_user = args.BIO_user or BIO_user
+    
     uq_start = perf_counter()
     
     # for rid in RID_iden: 
@@ -408,51 +462,54 @@ if __name__ == "__main__" and args.run_uq:
                 print("Data:", data, age_data)
                 print("==============================")
             
-                transform = None
-
                 def run_mala(n, epsilon, S, start):
                     return MALA(
                         n, 0, epsilon, S,
                         bio, data, bounds, para,
                         age_data, extra, opt_param_vals, scale, start, p, df5, lambdas[bio],
-                        transform=transform,
                     )
-                print("Log scale: ", LOG_SCALE)
-                mask = (rate_mask(bio, para) if LOG_SCALE else rate_mask_none(bio, para))
-                if not np.all(np.isfinite(initial)):
-                    raise ValueError(f"Nonfinite initial values for {rid} {param_name}")
-                # Keep the original fitted prior center, even for a boundary fit.
-                start = np.clip(initial, bounds[:, 0] + 1e-10, bounds[:, 1] - 1e-10)
-                if np.any(start != initial):
-                    print("Moved boundary start inside bounds:", start)
-                start[mask] = np.log(start[mask])
-                print("Log-rate indices:", para[mask])
-                # Workbook steps for rates now denote SDs in log units.
+            
+                # # 1. Estimate the covariance from a short joint pilot.
+                # pilot_S = np.diag(epsilons ** 2)
+                # pilot, pilot_accepted = run_mala(num_samples, 1.0, pilot_S, initial)
+            
+                # # Drop the first *burn_in* pilot draws. Keep repeated states from rejected moves.
+                # # The small diagonal term keeps S invertible even if the pilot barely moves.
+                # S = np.atleast_2d(np.cov(pilot[burn_in:], rowvar=False)) + 0.001 * pilot_S
+            
+                # # 2. Tune the scalar multiplier with the estimated S held fixed.
+                # epsilon = 1.0
+                # start = pilot[-1].copy()
+                # # batch_size = 300
+                # target_acceptance = 0.574 # optimal for MALA
+            
+                # for batch in range(10):
+                #     warmup, accepted = run_mala(batch_size, epsilon, S, start)
+                #     start = warmup[-1].copy()
+                #     rate = accepted / batch_size
+                #     # Robbins–Monro stochastic approximation (or adaptive MCMC scaling) 
+                #     epsilon *= np.exp((rate - target_acceptance) / np.sqrt(batch + 1))
+                #     print(batch, rate, epsilon)
+            
+                # print("Pilot acceptance:", pilot_accepted / len(pilot))
+                # print("Estimated S:\n", S)
+                # print("Tuned epsilon:", epsilon)
+                # print("Proposal SD per parameter:", epsilon * np.sqrt(np.diag(S)))
+                # print("==============================")
+            
+                # # 3. Freeze both S and epsilon for production.
+                # full_MCMC, accepted = run_mala(num_samples, epsilon, S, start)
+                
+                # 1. Initialize covariance and step size
                 pilot_S = np.diag(epsilons ** 2)
                 S = pilot_S.copy()
                 epsilon = 1.0
+                start = initial.copy()
                 target_acceptance = 0.574
                 pilot = []
                 
-                # Two-parameter fits use 20 batches in z and 10 in u.
-                # Other dimensions keep the existing 30-batch log-rate sampler.
-                stage_start = 0
+                # 2. Adapt both S and epsilon every batch
                 for batch in range(30):
-                    if batch == 20 and p == 2:
-                        transform = fit_transform(accumulated, S)
-                        if transform is None:
-                            print("Insufficient warmup variation. Continuing in log coordinates.")
-                        else:
-                            print("Polynomial coefficients (a, b, c, d):", transform[2])
-                            start = forward_transform(start, *transform)
-                            # Initialize from mapped pilot draws. Re-estimate with
-                            # fresh u draws only, never pooling z and u coordinates.
-                            mapped = forward_transform(accumulated, *transform)
-                            pilot_S = np.eye(p)
-                            S = np.cov(mapped, rowvar=False) + 0.001 * pilot_S
-                            epsilon = 1.0
-                            pilot = []
-                            stage_start = batch
                 
                     warmup, accepted = run_mala(batch_size, epsilon, S, start)
                     start = warmup[-1].copy()
@@ -460,28 +517,23 @@ if __name__ == "__main__" and args.run_uq:
                 
                     # Update covariance using all accumulated warmup samples
                     pilot.append(warmup)
-                    accumulated = np.vstack(pilot)
-                    if len(accumulated) > 1:
-                        S = np.atleast_2d(np.cov(accumulated, rowvar=False))
-                        S += 0.001 * pilot_S
+                    S = np.atleast_2d(np.cov(np.vstack(pilot), rowvar=False))
+                    S += 0.001 * pilot_S
                 
                     # Robbins-Monro update with diminishing adaptation
-                    gamma = 1 / (batch - stage_start + 1)**0.6
+                    gamma = 1 / (batch + 1)**0.6
                     epsilon *= np.exp(gamma * (rate - target_acceptance))
                 
                     print("Batch:", batch + 1,
                         "Acceptance:", round(rate, 4),
                         "Epsilon:", round(epsilon, 6))
                 
-                print("Estimated S in sampling coordinates:\n", S)
+                print("Estimated S:\n", S)
                 print("Tuned epsilon:", epsilon)
-                print("Proposal SD in sampling coordinates:", epsilon * np.sqrt(np.diag(S)))
+                print("Proposal SD per parameter:", epsilon * np.sqrt(np.diag(S)))
                 
-                # Freeze the map, covariance and step size throughout production.
-                production_chain, accepted = run_mala(num_samples, epsilon, S, start)
-                # Keep sampling_chain in the original log-rate convention for Spyder.
-                sampling_chain = (production_chain if transform is None else inverse_transform(production_chain, *transform))
-                full_MCMC = model_coordinates(sampling_chain, mask)
+                # 3. Freeze both for production
+                full_MCMC, accepted = run_mala(num_samples, epsilon, S, start)
                 
             
                 print("Sampled parameter indices:", para)
@@ -493,10 +545,7 @@ if __name__ == "__main__" and args.run_uq:
                     name = all_param_names[bio][j]
                     trace = full_MCMC[burn_in:, i]
                     ess = float(az.ess(trace[None, :], method="mean"))
-                    bulk = float(az.ess(trace[None, :], method="bulk"))
-                    tail = float(az.ess(trace[None, :], method="tail"))
-                    print(f"{name}: mean ESS = {ess:.1f}, bulk ESS = {bulk:.1f}, "
-                          f"tail ESS = {tail:.1f}, autocorrelation time = {trace.size / ess:.1f}")
+                    print(f"{name}: ESS = {ess:.1f}, autocorrelation time = {trace.size / ess:.1f}")
                         
                 
             for i, j in enumerate(para):
@@ -530,20 +579,14 @@ if __name__ == "__main__" and args.run_uq:
                 save_figure(fig, "posteriors", filename)
                 plt.show()
         
-                # Trace plot in original parameter units
-                retained_draw = np.arange(plotted_trace.size)
-                
+                # Trace plot in sampling coordinates
+                retained_draw = np.arange(trace.size)
                 fig, ax = plt.subplots(figsize=(4, 4))
-                ax.plot(retained_draw, plotted_trace, "k")
+                ax.plot(retained_draw, trace, "k")
                 ax.set_xlabel("Retained draw")
                 ax.set_ylabel(label)
-                
-                formatter = ScalarFormatter(useMathText=True)
-                formatter.set_scientific(True)
-                formatter.set_powerlimits((-2, 2))
-                ax.yaxis.set_major_formatter(formatter)
-                
-                save_plot_data("traces/data", filename, retained_draw=retained_draw, mcmc_iteration=burn_in + thinning * retained_draw, trace=plotted_trace)
+        
+                save_plot_data("traces/data", filename, retained_draw=retained_draw, mcmc_iteration=burn_in + thinning * retained_draw, trace=trace)
                 save_figure(fig, "traces", filename)
                 plt.show()
         
@@ -553,8 +596,10 @@ if __name__ == "__main__" and args.run_uq:
                 bars = acf_ax.patches
         
                 save_plot_data("autocorrelations/data", filename,
-                            lag=np.array([bar.get_x() + bar.get_width() / 2 for bar in bars]),
-                            autocorrelation=np.array([bar.get_height() for bar in bars]), raw_trace=raw_trace)
+                            lag=np.array([bar.get_x() + bar.get_width() / 2
+                                            for bar in bars]),
+                            autocorrelation=np.array([bar.get_height() for bar in bars]),
+                            raw_trace=raw_trace)
                 save_figure(acf_ax.figure, "autocorrelations", filename)
                 plt.show()
         
@@ -614,62 +659,93 @@ if __name__ == "__main__" and args.run_uq:
             intervals = (upper - lower)[visit_idx]
             print("AVERAGE CI ACROSS DATA PTS: ", np.mean(intervals))
             
-            # Joint posterior and geometry for two sampled parameters
-            if p == 2:
-                samples = full_MCMC[burn_in:].copy()
-                fitted = initial.copy()
-                for i, j in enumerate(para):
-                    if j == 0:
-                        samples[:, i] *= 10
-                        fitted[i] *= 10
-                    elif bio == 0 and j == 2:
-                        samples[:, i] = np.exp(samples[:, i] * 33.4 - 35)
-                        fitted[i] = np.exp(fitted[i] * 33.4 - 35)
-
-                retained = samples[::thinning]
-                print("Posterior correlation matrix:")
-                print(np.corrcoef(retained.T))
-
-                fig, ax = plt.subplots(figsize=(5, 4))
-                sc = ax.scatter(*retained.T, c=np.arange(len(retained)), cmap="viridis", s=5, alpha=0.6)
-                ax.scatter(*fitted, color="red", marker="x", s=80, label="Optimized")
-                ax.set_xlabel(all_param_names[bio][para[0]])
-                ax.set_ylabel(all_param_names[bio][para[1]])
-                fig.colorbar(sc, ax=ax, label="Retained draw")
-                ax.legend()
-                fig.tight_layout()
-                plt.show()
-
-                # Compare both scales regardless of LOG_SCALE
-                fig, axes = plt.subplots(2, 3, figsize=(13, 8))
-                for row, chain in enumerate([samples, np.log(samples)]):
-                    label = ["Original", "Log-log"][row]
-                    try:
-                        L = np.linalg.cholesky(np.cov(chain.T))
-                    except np.linalg.LinAlgError:
-                        print(f"Skipping {label} whitening: singular covariance")
-                        continue
-                    w1, w2 = np.linalg.solve(L, (chain - chain.mean(axis=0)).T)
-                    for ax, degree, title in zip(axes[row], [0, 2, 3],
-                                                 ["Whitened", "Quadratic", "Cubic"]):
-                        y = w2
-                        if degree:
-                            y = w2 - np.polyval(np.polyfit(w1, w2, degree), w1)
-                        ax.scatter(w1, y, c=np.arange(len(w1)), cmap="viridis", s=3, alpha=0.5)
-                        ax.set_title(f"{label} + {title}")
-                        ax.set_aspect("equal")
-                fig.tight_layout()
-                plt.show()
+            ###################################
             
-        subject_time = perf_counter() - subject_start
+            # # UQ with perturbed non-identifiable params 
+            # # Sensitivity of the mean interval width to each fixed parameter
+            # n_trials = 10
+            # lower_perc, upper_perc = 0.5, 1.5
+            # fitted = opt_param_vals[bio].copy()
+            # sweep_values = {
+            #     0: np.linspace(lower_perc * fitted[0], upper_perc * fitted[0], n_trials),
+            #     # 1: np.linspace(lower_perc * fitted[1], upper_perc * fitted[1], n_trials),
+            #     2: np.linspace(lower_perc * fitted[2], upper_perc * fitted[2], n_trials),
+            #     # 2: np.linspace(0, 0.2, n_trials),
+            # }
+            # # sweep_values = {
+            # #     0: np.linspace(0, 1, n_trials),
+            # #     1: np.linspace(0, 1, n_trials),
+            # #     2: np.linspace(0, 1, n_trials),
+            # #     # 2: np.linspace(0, 0.2, n_trials),
+            # # }
+            # visit_idx = np.floor(age_data).astype(int)
+            # draws = np.unique(sampled_xs[:, 0])
+            # mean_widths = {}
+            # fig, axes = plt.subplots(1, 2, figsize=(6, 3), sharey=True)
+            # # fig, axes = plt.subplots(1, 1, figsize=(3, 3), sharey=True)
+            # # fig, axes = plt.subplots(1, 3, figsize=(9, 3), sharey=True)
+        
+            # for ax, (j, values) in zip(axes, sweep_values.items()):
+            #     mean_widths[j] = np.empty(len(values))
+            #     for trial, value in enumerate(values):
+            #         temp = fitted.copy()
+            #         temp[j] = value
+            #         at_visits = []
+            #         for draw in draws:
+            #             temp[1] = draw
+            #             if bio == 0:
+            #                 _, traj = m.plot_para_est_obj_A(temp, ab, aab)
+            #             elif bio == 1:
+            #                 _, traj = m.plot_para_est_obj_T(temp, para_A, pt, apt)
+            #             else:
+            #                 _, traj = m.plot_para_est_obj_N(temp, para_AT, nn, nnt)
+            #             # at_visits.append(traj[visit_idx]) # at data points
+            #             at_visits.append(traj[-1]) # at constraint only
+            #         width_at_each_visit = np.max(at_visits, axis=0) - np.min(at_visits, axis=0)
+            #         mean_widths[j][trial] = width_at_each_visit.mean()
+        
+            #     ax.plot(values, mean_widths[j], ".-", color=color)
+            #     ax.axvline(fitted[j], color="k", linestyle="--", label="Fitted value")
+            #     ax.set_xlabel(all_param_names[bio][j] + (" (scaled)" if j == 0 or bio == 0 else ""))
+        
+            # axes[0].set_ylabel("Mean interval width at observed ages")
+            # fig.suptitle(f"RID {rid} — {bio_name}")
+            # fig.tight_layout()
+            # plt.show()
+            
+            subject_time = perf_counter() - subject_start
         print(f"UQ time for RID {rid}: {subject_time:.2f} seconds "
               f"({subject_time / 60:.2f} minutes)")
-
 
     uq_time = perf_counter() - uq_start
     print(f"TOTAL UQ TIME: {uq_time:.2f} seconds "
           f"({uq_time / 60:.2f} minutes, {uq_time / 3600:.2f} hours)")
-    
-    
         
+
+#%%
+
+###############################
+
+# logistic regressions
+# 0 - mean data
+# 1 - median data
+# 2 - standard dev data
+# 3 - range data
+# 4 - max data
+# 5 - min data
+# 6 - mean age
+# 7 - median age
+# 8 - standard dev age
+# 9 - range age
+# 10 - max age
+# 11 - min age
+# 12 - derivative
+
+# import analysis as analysis
+
+# # Run one analysis
+# fig = analysis.plot_identifiability_by_diagnosis(data, output_dir="figures")
+
+# # Or run all nine
+# results = analysis.run_post_analysis(data, output_dir="figures")
 

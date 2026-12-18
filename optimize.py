@@ -1,4 +1,4 @@
-"""Refit A, T and N for all subjects. Run from the ccm_identifiability folder."""
+"""Optimizes all biomarker parameters for all subjects according to the ADBC model"""
 
 import argparse
 import random
