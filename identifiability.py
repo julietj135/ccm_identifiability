@@ -7,6 +7,8 @@ Created on Wed Dec 18 14:38:17 2024
 """
 
 import argparse
+import os
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -18,7 +20,10 @@ from scipy.stats import chi2
 from data import load_data
 import model as m
 
-RID_user = [680]
+RID_user = None   # None selects all training RIDs
+PARALLELIZE = False
+output = Path("sheets/Identifiability_results.xlsx")
+id_cols = [f"id_{i}" for i in range(9)]
 BIO_user = [0, 1, 2]
 save = True
 training_path = "sheets/Parameters_PET_TRAIN_ICV_analytic.xlsx"
@@ -29,6 +34,8 @@ bnds = np.array([[[0., 10.], [0., 1.], [1e-30, .2]],
                  [[0., 10.], [0., 1.], [0., 1.]],
                  [[0., 10.], [0., 1.], [0., 1.]]])
 solver_options = dict(method="trf", x_scale="jac", ftol=1e-10, xtol=1e-10, gtol=1e-10, max_nfev=500)
+# Use the original tolerances first. Only retry unsuccessful fits at 1e-8.
+retry_options = dict(solver_options, ftol=1e-8, xtol=1e-8, gtol=1e-8)
 solvers = (m.plot_para_est_obj_A, m.plot_para_est_obj_T, m.plot_para_est_obj_N)
 observations = (("ab", "aab"), ("pt", "apt"), ("nn", "nnt"))
 
@@ -47,22 +54,11 @@ full_bio_names = ["Amyloid", "Phosphorylated Tau", "Neurodegeneration"]
 delta = chi2.ppf(.95, df=1)
 
 m.scale = False
-all_data = load_data()
-subjects = all_data["subjects"]
-# Keep the full legacy data.py workbook in place. Read shorter profile inputs separately.
-table = all_data["df5"] if training_path is None else pd.read_excel(training_path)
-table = table.rename(columns=lambda c: str(c).strip())
-table = table.dropna(how="all").copy()
-table["RID"] = pd.to_numeric(table["RID"], errors="raise")
-table = table.set_index("RID", verify_integrity=True)
 defaults = pd.Series(np.r_[scan_bnds.ravel(), steps.ravel()], index=scan_cols + step_cols)
 
-sigma_A = all_data["sigma_A"] / (all_data["AB_upper"] - all_data["AB_lower"])
-sigma_T = all_data["sigma_T"] / (all_data["T_upper"] - all_data["T_lower"])
-sigma_N = all_data["sigma_N"] / (all_data["r_upper"] - all_data["r_lower"])
-measurement_errs = [sigma_A, sigma_T, sigma_N]
 
-def profile(x, residuals, theta_num, theta_init, lb, ub, amyloid=False):
+def profile(x, residuals, theta_num, theta_init, lb, ub,
+            amyloid=False, options=None):
     """Fix x in physical units. Only a free initial amyloid is optimized in log units."""
     free = np.arange(3) != theta_num
     theta = np.array(theta_init, dtype=float, copy=True)
@@ -79,9 +75,9 @@ def profile(x, residuals, theta_num, theta_init, lb, ub, amyloid=False):
         return residuals(theta)
 
     try:
-        res = opt.least_squares(
-            residuals_rest, start, bounds=(lower, upper), **solver_options)
-    except (ValueError, RuntimeError, FloatingPointError, np.linalg.LinAlgError) as error:
+        res = opt.least_squares(residuals_rest, start, bounds=(lower, upper), **(solver_options if options is None else options))
+    except (ValueError, RuntimeError, OverflowError,
+            FloatingPointError, np.linalg.LinAlgError) as error:
         return np.nan, theta, {"warnflag": 1, "task": str(error)}
 
     theta[free] = res.x
@@ -90,22 +86,20 @@ def profile(x, residuals, theta_num, theta_init, lb, ub, amyloid=False):
     return 2 * res.cost, theta, {"warnflag": int(not res.success), "task": res.message}
 
 
-def get_one_endpoint(opt_param_vals, param_num, scan_bnds, bnds, step_num,
-                     loss_crit, residuals, amyloid, log_bools):
+def get_one_endpoint(opt_param_vals, param_num, scan_bnds, bnds,
+                     step_num, loss_crit, residuals, amyloid, log_bools):
     """Sweep outwards, warm-starting from the last conditional optimum."""
+
     lo, hi = scan_bnds[param_num]
     direction = np.sign(step_num)
     bound = hi if direction > 0 else lo
 
     x = opt_param_vals[param_num]
     theta = opt_param_vals.copy()
-
     losses, xs, flags, theta_opts = [], [], [], []
 
-    # Controls growth of loss towards threshold, for smoother profiles
     target = 0.2
     loss = loss_crit - delta
-
     use_log = log_bools[param_num] and x > 0 and lo > 0
 
     if use_log:
@@ -113,34 +107,72 @@ def get_one_endpoint(opt_param_vals, param_num, scan_bnds, bnds, step_num,
     else:
         step = (hi - lo) / abs(step_num)
 
+    reduced = False
+    gap = False
+
     for attempt in range(500):
         if direction * (bound - x) <= 0:
             break
+
         if use_log:
-            trial = x * np.exp(direction * step)
+            distance = abs(np.log(bound) - np.log(x))
+            trial = bound if step >= distance else np.exp(np.log(x) + direction * step)
         else:
             trial = x + direction * step
 
         trial = np.clip(trial, lo, hi)
+
         if trial == x:
+            if x != bound:
+                flags.append(1)
+                losses.append(np.nan)
+                xs.append(x)
+                theta_opts.append(theta.copy())
             break
 
         value, theta_new, info = profile(trial, residuals, param_num, theta, bnds[:, 0], bnds[:, 1], amyloid)
 
+        # Retry with relaxed tolerances
         if info["warnflag"] or not np.isfinite(value):
-            print(f"Optimization failed at {trial:g}")
+
+            print(f"Parameter {param_num} at {trial:.9g}: "
+                  f"{info['task']} Retrying.", flush=True)
+
+            seed = theta_new if (np.isfinite(value) and np.isfinite(theta_new).all()) else opt_param_vals
+
+            value, theta_new, info = profile(trial, residuals, param_num, seed, bnds[:, 0], bnds[:, 1], amyloid, options=retry_options)
+
+        # If still unsuccessful, halve the step
+        if info["warnflag"] or not np.isfinite(value):
+            distance = (abs(np.log(trial) - np.log(x)) if use_log else abs(trial - x))
+            if not reduced and not gap and distance > 0:
+                print(f"{info['task']} Halving the attempted step.", flush=True)
+                step = distance / 2
+                reduced = True
+                continue
+
+            # Skip failed point and continue sweeping
+            print(f"Skipping unresolved point {trial:.9g}: "
+                  f"{info['task']}", flush=True)
+
             losses.append(value)
             xs.append(trial)
             flags.append(1)
             theta_opts.append(theta_new)
-            break
+
+            x = trial
+            gap = True
+            step *= 2
+            continue
 
         change = abs(value - loss)
 
         # Reject excessively large jumps and retry
-        if change > 2 * target:
+        if not gap and change > 2 * target:
             step *= np.clip(np.sqrt(target / change), 0.1, 0.8)
             continue
+
+        reduced = gap = False
 
         xs.append(trial)
         losses.append(value)
@@ -150,7 +182,7 @@ def get_one_endpoint(opt_param_vals, param_num, scan_bnds, bnds, step_num,
         if value >= loss_crit:
             return losses, xs, flags, float(trial), theta_opts
 
-        # Increases step on flat regions and decrease on steep regions
+        # Adapt step size
         step *= np.clip(np.sqrt(target / max(change, 1e-12)), 0.5, 2.0)
         theta = theta_new
         loss = value
@@ -168,7 +200,7 @@ def get_one_endpoint(opt_param_vals, param_num, scan_bnds, bnds, step_num,
 def plot_profile(curves, loss_crit, names, title):
     fig, axs = plt.subplots(1, 3, figsize=(11, 4.5))
     for ax, curve, name in zip(axs, curves, names):
-        ax.plot(curve["x"], curve["loss"], color="#1f77b4", linewidth=3.5)
+        ax.plot(curve["x"], np.where(curve["flags"] == 0, curve["loss"], np.nan), color="#1f77b4", linewidth=3.5)
         ax.axhline(loss_crit, color="black", linestyle="--", linewidth=2)
         ax.axvline(curve["optimized"], color="red", linestyle="--", linewidth=2)
         bad = curve["flags"] != 0
@@ -187,24 +219,18 @@ def plot_profile(curves, loss_crit, names, title):
     fig.tight_layout(pad=1.5)
     return fig
 
-def sweep(rid, biomarkers=(0, 1, 2), save=False):
-    subject = subjects[rid]
-    settings = defaults
-    if rid in table.index:
-        hp = table.loc[rid]
-        params = hp[param_cols].to_numpy(dtype=float).reshape(3, 3)
-        penalties = hp[lambda_cols].to_numpy(dtype=float)
-        if use_overrides:
-            overrides = hp.reindex(defaults.index).dropna().astype(float)
-            settings = defaults.copy()
-            settings.loc[overrides.index] = overrides
-    else:
-        individual = all_data["individual_params"].get(rid) if training_path is None else None
-        if individual is None:
-            raise ValueError(f"RID {rid} missing from the selected workbook")
-        hp = individual[0]  # Historical single-column per-RID format
-        params = hp.iloc[7:16].to_numpy(dtype=float).reshape(3, 3)
-        penalties = hp.iloc[4:7].to_numpy(dtype=float)
+def sweep(rid, biomarkers=(0, 1, 2), save=False, inputs=None):
+    # Explicit inputs also work with workers started by spawn on macOS.
+    if inputs is None:
+        inputs = (subjects[rid], table.loc[rid], measurement_errs, use_overrides)
+    subject, hp, errors, overrides_enabled = inputs
+    params = hp[param_cols].to_numpy(dtype=float).reshape(3, 3)
+    penalties = hp[lambda_cols].to_numpy(dtype=float)
+    settings = defaults.copy()
+    if overrides_enabled:
+        settings.update(hp.reindex(defaults.index).astype(float))
+    if not np.isfinite(params).all():
+        raise ValueError(f"RID {rid}: missing or invalid fitted parameters")
 
     ranges = settings[scan_cols].to_numpy(dtype=float).reshape(9, 2)
     counts = settings[step_cols].to_numpy(dtype=float).reshape(3, 3)
@@ -212,15 +238,18 @@ def sweep(rid, biomarkers=(0, 1, 2), save=False):
     upstream = ((), (para_A,), (np.r_[para_A, para_T],))
     results = {}
     for bio in biomarkers:
-        name = full_bio_names[bio]
-        title = f"RID {rid} — {name}"
+        full_name = full_bio_names[bio]
+        name = "ATN"[bio]
+        title = f"RID {rid} — {full_name}"
         values, ages = observations[bio]
         data, times = subject[values], subject[ages]
-        sigma, penalty = measurement_errs[bio], penalties[bio]
+        sigma, penalty = errors[bio], penalties[bio]
         bounds = bnds[bio]
         scans = ranges[3*bio:3*bio+3]
         fitted = params[bio]
         scans = np.clip(scans, bounds[:, :1], bounds[:, 1:])
+        if not np.isfinite(scans).all() or np.any(scans[:, 0] >= scans[:, 1]):
+            raise ValueError(f"{title}: invalid scan limits")
         idx = np.floor(times).astype(int)
 
         def residuals(theta):
@@ -228,6 +257,8 @@ def sweep(rid, biomarkers=(0, 1, 2), save=False):
             return np.r_[(y[idx] - data) / sigma, np.sqrt(penalty) * (y[-1] - 1)]
 
         baseline = np.sum(residuals(fitted)**2)
+        if not np.isfinite(baseline):
+            raise ValueError(f"{title}: invalid fitted loss")
         critical = baseline + delta
         print(f"{title}: loss {baseline:.6g}, cutoff {critical:.6g}", flush=True)
         curves = []
@@ -238,13 +269,10 @@ def sweep(rid, biomarkers=(0, 1, 2), save=False):
                 print(f"{title}: parameter {i} outside scan. Extending scan to include fit.")
                 scans = scans.copy()
                 scans[i] = [min(scans[i, 0], fitted[i]), max(scans[i, 1], fitted[i])]
-            sides = [get_one_endpoint(fitted, i, scans, bounds, sign * int(counts[bio, i]),
-                                      critical, residuals, bio == 0, log_bools[bio])
-                     for sign in (-1, 1)]
+            sides = [get_one_endpoint(fitted, i, scans, bounds, sign * int(counts[bio, i]), critical, residuals, bio == 0, log_bools[bio]) for sign in (-1, 1)]
             left, right = sides
             curve = {}
-            for k, key, center in [(0, "loss", baseline), (1, "x", fitted[i]),
-                                   (2, "flags", 0), (4, "theta", fitted)]:
+            for k, key, center in [(0, "loss", baseline), (1, "x", fitted[i]), (2, "flags", 0), (4, "theta", fitted)]:
                 curve[key] = np.asarray(left[k][::-1] + [center] + right[k])
             curve["scan_bounds"] = scans[i].copy()
             curve["steps"] = int(counts[bio, i])
@@ -255,7 +283,8 @@ def sweep(rid, biomarkers=(0, 1, 2), save=False):
                    for side, ep in enumerate(curve["endpoints"])):
                 curve["identifiable"] = None
             if curve["flags"].any():
-                curve["identifiable"] = None
+                curve["endpoints"] = tuple(None if any(side[2]) else side[3] for side in sides)
+            curve["identifiable"] = None
             if curve["loss"].min() < baseline - 1e-5:
                 curve["identifiable"] = None
                 print("Warning: lower loss than stored fit. Refit before interpreting endpoints.")
@@ -268,27 +297,112 @@ def sweep(rid, biomarkers=(0, 1, 2), save=False):
         if save:
             figures_dir.mkdir(parents=True, exist_ok=True)
             fig.savefig(figures_dir / f"{rid}_{name}.pdf")
+            plt.show()
             plt.close(fig)
         else:
             plt.show()
     return results
 
+
+def save_results():
+    # Only the parent writes. Empty cells mean pending, unrequested or unresolved.
+    summary["n_ID"] = summary[id_cols].sum(axis=1, min_count=9).astype("Int64")
+    temp = output.with_suffix(".tmp.xlsx")
+    with pd.ExcelWriter(temp, engine="openpyxl") as writer:
+        summary.to_excel(writer, sheet_name="Sheet1", index=False)
+        sheet = writer.sheets["Sheet1"]
+        sheet.freeze_panes = "B2"
+        sheet.auto_filter.ref = sheet.dimensions
+    temp.replace(output)
+
+
 if __name__ == "__main__":
-    
     parser = argparse.ArgumentParser(description="Profile likelihood sweep")
-    parser.add_argument("--RID_user", nargs="+", type=int, default=RID_user)
+    parser.add_argument("--RID_user", nargs="+", type=int, default=RID_user,
+                        help="One or more RIDs. Defaults to all training subjects.")
     parser.add_argument("--BIO_user", nargs="+", type=int, choices=[0, 1, 2], default=BIO_user)
-    parser.add_argument("--save", action="store_true", default=save,
-                    help="Save PDFs instead of showing plots")
-    parser.add_argument("--train_params", type=Path, default=training_path,
-                        help="Read the first sheet of this workbook instead of df5")
-    parser.add_argument("--shared", action="store_true",
-                        help="Ignore all scan and n_ overrides, keeping the same fits and penalties")
+    parser.add_argument("--PARALLELIZE", type=str.lower, choices=("true", "false"),
+                        default=str(PARALLELIZE).lower(), help="Parallelize across subjects")
+    parser.add_argument("--save", action="store_true", default=save)
+    parser.add_argument("--train_params", type=Path, default=training_path)
+    parser.add_argument("--shared", action="store_true", help="Use shared scan settings")
+    parser.add_argument("--output", type=Path, help="New results workbook path")
     args = parser.parse_args()
-    training_path = args.train_params
-    use_overrides = use_overrides and not args.shared
-    RID_user, BIO_user, save = args.RID_user, args.BIO_user, args.save
+
+    PARALLELIZE = args.PARALLELIZE == "true"
     
-    results = {}
-    for rid in RID_user:
-        results[rid] = sweep(rid, BIO_user, save)
+    use_overrides = use_overrides and not args.shared
+    training_path, save = args.train_params, args.save
+    BIO_user = list(dict.fromkeys(args.BIO_user))
+    if args.output:
+        output = args.output
+    elif args.RID_user is not None or len(BIO_user) < 3:
+        output = output.with_name("Identifiability_results_subset.xlsx")
+    if output.suffix.lower() != ".xlsx" or output.resolve() in (
+            training_path.resolve(), Path("sheets/Identifiability_Hyperparams_analytic.xlsx").resolve()):
+        parser.error("Choose a separate .xlsx results file")
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+    # Load once in the parent. Shared scans need no legacy identifiability sheet.
+    all_data = load_data(training_path=training_path, subject_params_dir=None,
+                         **({} if use_overrides else {"hyperparams_path": None}))
+    subjects = all_data["subjects"]
+    table = all_data["df4"].set_index("RID", verify_integrity=True)
+    if use_overrides:
+        overrides = all_data["df5"].set_index("RID").reindex(columns=defaults.index)
+        table = table.combine_first(overrides.reindex(table.index)).reindex(table.index)
+    RID_user = table.index.tolist() if args.RID_user is None else list(dict.fromkeys(args.RID_user))
+    missing = [rid for rid in RID_user if rid not in table.index or rid not in subjects]
+    if missing:
+        parser.error(f"Missing training fits or PET visits for RIDs {missing}")
+    sigma_A = all_data["sigma_A"] / (all_data["AB_upper"] - all_data["AB_lower"])
+    sigma_T = all_data["sigma_T"] / (all_data["T_upper"] - all_data["T_lower"])
+    sigma_N = all_data["sigma_N"] / (all_data["r_upper"] - all_data["r_lower"])
+    measurement_errs = [sigma_A, sigma_T, sigma_N]
+
+    summary = pd.DataFrame({"RID": RID_user}, index=RID_user)
+    for col in id_cols + ["n_ID"]:
+        summary[col] = pd.NA
+    summary["DX_bl"] = [subjects[rid]["DX_bl"] for rid in RID_user]
+    results, failed = {}, []
+    workers = int(os.environ.get("SLURM_CPUS_PER_TASK", os.cpu_count() or 1))
+    workers = min(workers, len(RID_user)) if PARALLELIZE else 1
+    print(f"Running {len(RID_user)} subjects with {workers} worker(s)", flush=True)
+    pool = None
+    try:
+        if PARALLELIZE:
+            pool = ProcessPoolExecutor(max_workers=workers)
+            futures = {}
+            for rid in RID_user:
+                obs = {key: subjects[rid][key] for pair in observations for key in pair}
+                inputs = (obs, table.loc[rid], measurement_errs, use_overrides)
+                future = pool.submit(sweep, rid, BIO_user, save, inputs)
+                futures[future] = rid
+            tasks = ((futures[f], f) for f in as_completed(futures))
+        else:
+            tasks = ((rid, None) for rid in RID_user)
+
+        for i, (rid, future) in enumerate(tasks, 1):
+            try:
+                results[rid] = future.result() if future else sweep(rid, BIO_user, save)
+                for bio, curves in results[rid].items():
+                    for j, curve in enumerate(curves):
+                        flag = curve["identifiable"]
+                        if flag is not None:
+                            summary.at[rid, id_cols[3 * bio + j]] = int(flag)
+            except Exception as error:
+                failed.append(rid)
+                print(f"RID {rid} failed: {error}", flush=True)
+            save_results()
+            print(f"[{i}/{len(RID_user)}] RID {rid}", flush=True)
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
+
+    print("Saved", output.resolve(), flush=True)
+    requested = [id_cols[3*b+j] for b in BIO_user for j in range(3)]
+    incomplete = summary.loc[summary[requested].isna().any(axis=1), "RID"].tolist()
+    if incomplete:
+        print(f"Review unresolved results for RIDs {incomplete}", flush=True)
+    if failed:
+        raise RuntimeError(f"Sweep failed for RIDs {failed}")

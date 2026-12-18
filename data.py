@@ -29,7 +29,8 @@ def load_data(
     df0 = pd.read_excel(adnimerge_path)
     df = pd.read_excel(pet_path)
     df4 = pd.read_excel(training_path)
-    df5_raw = pd.read_excel(hyperparams_path)
+    df5_raw = (pd.read_excel(hyperparams_path) if hyperparams_path is not None
+               else pd.DataFrame({"RID": df4["RID"].iloc[:0]}))
     df_fig = pd.read_excel(colormap_path, header=None)
     uq_params = load_uq_params(uq_path)
 
@@ -38,13 +39,14 @@ def load_data(
     loss_cols = ["A_loss", "T_loss", "N_loss", "Tot"]
     count_cols = ["num_A", "num_T", "num_N"]
     id_cols = [f"id_{j}" for j in range(9)]
+    derivative_cols = ["A_derivative_data", "T_derivative_est", "N_derivative_est"]
 
     # Keep training and identifiability cohorts separate. Join by RID, never by row.
     fits = df4.set_index("RID", verify_integrity=True)
     missing = df5_raw.loc[~df5_raw["RID"].isin(fits.index), "RID"]
     if not missing.empty:
         raise ValueError(f"Missing training fits for RIDs {missing.tolist()}")
-    fit_cols = lambda_cols + param_cols + loss_cols
+    fit_cols = lambda_cols + param_cols + loss_cols + count_cols
     df5 = df5_raw.drop(columns=fit_cols, errors="ignore").join(
         fits[fit_cols], on="RID", how="left", validate="one_to_one")
     # Preserve hyperparams.iloc[4:7] for the existing uncertainty script.
@@ -81,7 +83,8 @@ def load_data(
         for series, full_name, obs_name, age_name in (
             (ABETA, "ABETA_PID", "ab", "aab"),
             (PTAU, "PTAU_PID", "pt", "apt"),
-            (N, "N_PID", "nn", "nnt")):
+            (N, "N_PID", "nn", "nnt"),
+        ):
             values = series.loc[visits.index]
             present = values.notna()
             subject[full_name] = values
@@ -98,7 +101,7 @@ def load_data(
 
     metric_columns = ["mean", "median", "std", "range", "max", "min"]
     metric_columns += ["age_" + name for name in metric_columns]
-    metric_columns += ["count",]
+    metric_columns += ["derivative", "count"]
     matrices = [np.empty((len(df5), len(metric_columns))) for _ in range(3)]
     counts = {"CN": [], "MCI": [], "AD": []}
     for i, (_, row) in enumerate(df5.iterrows()):
@@ -107,11 +110,16 @@ def load_data(
             raise ValueError(f"RID {rid} in identifiability sheet has no PET visits")
         subject = subjects[rid]
         identifiable = row[id_cols].to_numpy(dtype=float).reshape(3, 3)
+        # Missing derivative columns remain NaN, preserving the 14-column arrays.
+        derivatives = row.reindex(derivative_cols).to_numpy(dtype=float)
         baseline = subject["DX_bl"]
         group = baseline if baseline in ("CN", "AD") else "MCI"
         counts[group].append(identifiable.sum())
-        subject.update(hyperparams=row.copy(), identifiable=identifiable, n_id=row["n_ID"])
-        for j, (obs_name, age_name) in enumerate([("ab", "aab"), ("pt", "apt"), ("nn", "nnt")]):
+        subject.update(hyperparams=row.copy(), identifiable=identifiable,
+                       derivatives=derivatives, n_id=row["n_ID"])
+        for j, (obs_name, age_name) in enumerate(
+            [("ab", "aab"), ("pt", "apt"), ("nn", "nnt")]
+        ):
             values = subject[obs_name]
             summary = []
             for array in (values, subject[age_name]):
@@ -120,7 +128,7 @@ def load_data(
                                     np.ptp(array), np.max(array), np.min(array)))
                 else:
                     summary.extend([np.nan] * 6)
-            matrices[j][i] = [*summary, len(values)]
+            matrices[j][i] = [*summary, derivatives[j], len(values)]
 
     individual_params = {}
     if subject_params_dir is not None:
@@ -129,8 +137,7 @@ def load_data(
             if path.is_file():
                 individual_params[rid] = pd.read_excel(path)
 
-    return {
-        "df0": df0, "df": df, "df4": df4, "df5": df5, "df5_raw": df5_raw, "df_fig": df_fig,
+    return {"df0": df0, "df": df, "df4": df4, "df5": df5, "df5_raw": df5_raw, "df_fig": df_fig,
         "uq_params": uq_params, "individual_params": individual_params,
         "RID": df.RID.unique().tolist(), "RID_train": df4.RID.tolist(),
         "DX": df.DX_closest, "DX_bl": df0.DX_bl, "age": age, "age_time": age_time,
@@ -141,5 +148,4 @@ def load_data(
         "sigma_A": sigma_A, "sigma_T": sigma_T, "sigma_N": sigma_N, "subjects": subjects,
         "metric_columns": metric_columns, "metric_rids": df5.RID.to_numpy(copy=True),
         "abeta_data": matrices[0], "tau_data": matrices[1], "neuro_data": matrices[2],
-        "cn_rid": counts["CN"], "mci_rid": counts["MCI"], "ad_rid": counts["AD"],
-    }
+        "cn_rid": counts["CN"], "mci_rid": counts["MCI"], "ad_rid": counts["AD"]}
