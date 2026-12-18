@@ -284,7 +284,7 @@ def sweep(rid, biomarkers=(0, 1, 2), save=False, inputs=None):
                 curve["identifiable"] = None
             if curve["flags"].any():
                 curve["endpoints"] = tuple(None if any(side[2]) else side[3] for side in sides)
-            curve["identifiable"] = None
+                curve["identifiable"] = None
             if curve["loss"].min() < baseline - 1e-5:
                 curve["identifiable"] = None
                 print("Warning: lower loss than stored fit. Refit before interpreting endpoints.")
@@ -297,7 +297,7 @@ def sweep(rid, biomarkers=(0, 1, 2), save=False, inputs=None):
         if save:
             figures_dir.mkdir(parents=True, exist_ok=True)
             fig.savefig(figures_dir / f"{rid}_{name}.pdf")
-            plt.show()
+            # plt.show()
             plt.close(fig)
         else:
             plt.show()
