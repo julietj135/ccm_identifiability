@@ -294,7 +294,7 @@ def sweep(rid, biomarkers=(0, 1, 2), save=False, inputs=None):
         if save:
             figures_dir.mkdir(parents=True, exist_ok=True)
             fig.savefig(figures_dir / f"{rid}_{name}.pdf")
-            plt.show()
+            # plt.show()
             plt.close(fig)
         else:
             plt.show()
