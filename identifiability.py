@@ -30,7 +30,7 @@ training_path = "sheets/Parameters_PET_TRAIN_ICV_analytic.xlsx"
 use_overrides = True
 
 figures_dir = Path("figures/profiles")
-bnds = np.array([[[0., 10.], [0., 1.], [1e-30, .2]],
+bnds = np.array([[[0., 10.], [0., 1.], [1e-60, .2]],
                  [[0., 10.], [0., 1.], [0., 1.]],
                  [[0., 10.], [0., 1.], [0., 1.]]])
 solver_options = dict(method="trf", x_scale="jac", ftol=1e-10, xtol=1e-10, gtol=1e-10, max_nfev=500)
