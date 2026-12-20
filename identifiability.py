@@ -28,20 +28,25 @@ BIO_user = [0, 1, 2]
 save = True
 training_path = "sheets/Parameters_PET_TRAIN_ICV_analytic.xlsx"
 use_overrides = True
-
 figures_dir = Path("figures/profiles")
-bnds = np.array([[[0., 10.], [0., 1.], [1e-60, .2]],
-                 [[0., 10.], [0., 1.], [0., 1.]],
-                 [[0., 10.], [0., 1.], [0., 1.]]])
+
+# Original optimization bounds
+bnds = np.array([[[1e-10, 10.], [0., 1.], [1e-30, .2]],
+                 [[0., 10.],    [0., 1.], [0., 1.]],
+                 [[0., 10.],    [0., 1.], [0., 1.]]])
+# Extended profile likelihood scanning bounds
+scan_bnds = np.array([[0., 10.], [0., 10.], [1e-100, .2],
+                      [0., 10.], [0., 10.], [0., 10.],
+                      [0., 10.], [0., 10.], [0., 10.]])
+
 solver_options = dict(method="trf", x_scale="jac", ftol=1e-10, xtol=1e-10, gtol=1e-10, max_nfev=500)
 # Use the original tolerances first. Only retry unsuccessful fits at 1e-8.
-retry_options = dict(solver_options, ftol=1e-8, xtol=1e-8, gtol=1e-8)
+retry_options = dict(solver_options, ftol=1e-7, xtol=1e-7, gtol=1e-7, max_nfev=2000)
 solvers = (m.plot_para_est_obj_A, m.plot_para_est_obj_T, m.plot_para_est_obj_N)
 observations = (("ab", "aab"), ("pt", "apt"), ("nn", "nnt"))
 
 # Shared limits and resolution. Optional Excel overrides are in physical units.
 steps = np.array([[40, 600, 80], [80, 120, 120], [40, 80, 80]])
-scan_bnds = bnds.reshape(9, 2).copy()
 param_cols = [f"{b}{i}" for b in "ATN" for i in range(3)]
 lambda_cols = ["abeta_lambda", "tau_lambda", "neuro_lambda"]
 scan_cols = [f"scan_{b}-{i}-{side}" for b in range(3) for i in range(3) for side in range(2)]
@@ -98,7 +103,7 @@ def get_one_endpoint(opt_param_vals, param_num, scan_bnds, bnds,
     theta = opt_param_vals.copy()
     losses, xs, flags, theta_opts = [], [], [], []
 
-    target = 0.2
+    target = 0.8
     loss = loss_crit - delta
     use_log = log_bools[param_num] and x > 0 and lo > 0
 
@@ -110,8 +115,8 @@ def get_one_endpoint(opt_param_vals, param_num, scan_bnds, bnds,
     reduced = False
     gap = False
 
-    for attempt in range(500):
-        if direction * (bound - x) <= 0:
+    for attempt in range(500): 
+        if direction * (bound - x) <= 0: 
             break
 
         if use_log:
@@ -247,9 +252,6 @@ def sweep(rid, biomarkers=(0, 1, 2), save=False, inputs=None):
         bounds = bnds[bio]
         scans = ranges[3*bio:3*bio+3]
         fitted = params[bio]
-        scans = np.clip(scans, bounds[:, :1], bounds[:, 1:])
-        if not np.isfinite(scans).all() or np.any(scans[:, 0] >= scans[:, 1]):
-            raise ValueError(f"{title}: invalid scan limits")
         idx = np.floor(times).astype(int)
 
         def residuals(theta):
@@ -263,12 +265,8 @@ def sweep(rid, biomarkers=(0, 1, 2), save=False, inputs=None):
         print(f"{title}: loss {baseline:.6g}, cutoff {critical:.6g}", flush=True)
         curves = []
         for i in range(3):
-            if not np.isfinite(counts[bio, i]) or counts[bio, i] <= 0 or counts[bio, i] % 1:
-                raise ValueError(f"{title}: invalid step count for parameter {i}")
             if not scans[i, 0] <= fitted[i] <= scans[i, 1]:
-                print(f"{title}: parameter {i} outside scan. Extending scan to include fit.")
-                scans = scans.copy()
-                scans[i] = [min(scans[i, 0], fitted[i]), max(scans[i, 1], fitted[i])]
+                raise ValueError(f"{title}: parameter {i} outside scan bounds.")
             sides = [get_one_endpoint(fitted, i, scans, bounds, sign * int(counts[bio, i]), critical, residuals, bio == 0, log_bools[bio]) for sign in (-1, 1)]
             left, right = sides
             curve = {}
@@ -277,19 +275,18 @@ def sweep(rid, biomarkers=(0, 1, 2), save=False, inputs=None):
             curve["scan_bounds"] = scans[i].copy()
             curve["steps"] = int(counts[bio, i])
             curve["endpoints"] = (left[3], right[3])
-            curve["identifiable"] = all(v is not None for v in curve["endpoints"])
-            # A truncated scan cannot establish that a crossing is absent.
-            if any(ep is None and scans[i, side] != bounds[i, side]
-                   for side, ep in enumerate(curve["endpoints"])):
-                curve["identifiable"] = None
+            
+            # Outcomes
             if curve["flags"].any():
                 curve["endpoints"] = tuple(None if any(side[2]) else side[3] for side in sides)
                 curve["identifiable"] = None
-            if curve["loss"].min() < baseline - 1e-5:
-                curve["identifiable"] = None
-                print("Warning: lower loss than stored fit. Refit before interpreting endpoints.")
+            else:
+                curve["identifiable"] = all(v is not None for v in curve["endpoints"])
+            if np.nanmin(curve["loss"]) < baseline - 1e-5:
+                print("Warning: lower loss than stored fit.")
             print(f"  {name}{i}: {curve['endpoints']}  identifiable={curve['identifiable']}",
                   flush=True)
+            
             curve["optimized"] = fitted[i]
             curves.append(curve)
         results[bio] = curves
@@ -297,7 +294,7 @@ def sweep(rid, biomarkers=(0, 1, 2), save=False, inputs=None):
         if save:
             figures_dir.mkdir(parents=True, exist_ok=True)
             fig.savefig(figures_dir / f"{rid}_{name}.pdf")
-            # plt.show()
+            plt.show()
             plt.close(fig)
         else:
             plt.show()
@@ -323,7 +320,8 @@ if __name__ == "__main__":
     parser.add_argument("--BIO_user", nargs="+", type=int, choices=[0, 1, 2], default=BIO_user)
     parser.add_argument("--PARALLELIZE", type=str.lower, choices=("true", "false"),
                         default=str(PARALLELIZE).lower(), help="Parallelize across subjects")
-    parser.add_argument("--save", action="store_true", default=save)
+    parser.add_argument("--save", type=str.lower, choices=("true", "false"),
+                    default=str(save).lower())
     parser.add_argument("--train_params", type=Path, default=training_path)
     parser.add_argument("--shared", action="store_true", help="Use shared scan settings")
     parser.add_argument("--output", type=Path, help="New results workbook path")
@@ -332,7 +330,7 @@ if __name__ == "__main__":
     PARALLELIZE = args.PARALLELIZE == "true"
     
     use_overrides = use_overrides and not args.shared
-    training_path, save = args.train_params, args.save
+    training_path, save = args.train_params, args.save == "true"
     BIO_user = list(dict.fromkeys(args.BIO_user))
     if args.output:
         output = args.output

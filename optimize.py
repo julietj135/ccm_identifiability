@@ -136,7 +136,6 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
 
     # The analytical amyloid formula divides by A(0) and is singular at K = 0.
     bounds_A = bnds[:3].copy()
-    bounds_A[0, 0] = 1e-10
     bounds_A[2] = [np.log(1e-30), np.log(0.2)]
 
     def objective_A(x, ab, aab, abeta_lambda):
@@ -216,7 +215,7 @@ if __name__ == "__main__":
     PARALLELIZE = args.PARALLELIZE == "true"
     selected = args.RID_user is not None
 
-    check_path = "Parameters_PET_TRAIN_ICV_analytic.xlsx"
+    check_path = "sheets/Parameters_PET_TRAIN_ICV_analytic.xlsx"
     all_data = load_data(training_path=check_path)
     subjects = all_data["subjects"]
     df4 = all_data["df4"].set_index("RID")
