@@ -103,7 +103,7 @@ def get_one_endpoint(opt_param_vals, param_num, scan_bnds, bnds,
     theta = opt_param_vals.copy()
     losses, xs, flags, theta_opts = [], [], [], []
 
-    target = 0.8
+    target = 0.3
     loss = loss_crit - delta
     use_log = log_bools[param_num] and x > 0 and lo > 0
 
