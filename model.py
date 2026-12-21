@@ -59,7 +59,7 @@ def Right_hand_side_N(t, u, x, para_AT):
 def _solve(rhs, initial, x, upstream):
     t = np.arange(101, dtype=float)
     results = solve_ivp(rhs, (0, 100), initial, t_eval=t, args=(x, upstream),
-                        method="DOP853", rtol=1e-8, atol=1e-18)
+                        method="DOP853", rtol=1e-8, atol=1e-18, max_step=1.0)
     if not results.success or not np.isfinite(results.y).all():
         raise RuntimeError(results.message)
     # The last state is T for the tau fit and N for the neurodegeneration fit.

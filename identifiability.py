@@ -35,9 +35,9 @@ bnds = np.array([[[1e-10, 10.], [0., 1.], [1e-30, .2]],
                  [[0., 10.],    [0., 1.], [0., 1.]],
                  [[0., 10.],    [0., 1.], [0., 1.]]])
 # Extended profile likelihood scanning bounds
-scan_bnds = np.array([[0., 10.], [0., 10.], [1e-100, .2],
-                      [0., 10.], [0., 10.], [0., 10.],
-                      [0., 10.], [0., 10.], [0., 10.]])
+scan_bnds = np.array([[0., 10.], [1e-100, 10.], [1e-100, .2],
+                      [0., 10.], [1e-100, 10.], [1e-100, 10.],
+                      [0., 10.], [1e-100, 10.], [1e-100, 10.]])
 
 solver_options = dict(method="trf", x_scale="jac", ftol=1e-10, xtol=1e-10, gtol=1e-10, max_nfev=500)
 # Use the original tolerances first. Only retry unsuccessful fits at 1e-8.
@@ -51,7 +51,7 @@ param_cols = [f"{b}{i}" for b in "ATN" for i in range(3)]
 lambda_cols = ["abeta_lambda", "tau_lambda", "neuro_lambda"]
 scan_cols = [f"scan_{b}-{i}-{side}" for b in range(3) for i in range(3) for side in range(2)]
 step_cols = [f"n_{i}" for i in range(9)]
-log_bools = [[0, 0, 1], [0, 1, 0], [0, 1, 0]]
+log_bools = [[0, 1, 1], [0, 1, 1], [0, 1, 1]]
 labels = [[r"$K_{A_\beta}$", r"$\lambda_{A_\beta}$", r"$A_0$"],
           [r"$K_{\tau_\rho}$", r"$\lambda_{\tau_\rho A_\beta}$", r"$\lambda_{\tau_\rho}$"],
           [r"$K_N$", r"$\lambda_{N\tau_\rho}$", r"$\lambda_N$"]]
