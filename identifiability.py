@@ -112,10 +112,11 @@ def get_one_endpoint(opt_param_vals, param_num, scan_bnds, bnds,
     else:
         step = (hi - lo) / abs(step_num)
 
+    min_step = step * 1e-5
     reduced = False
     gap = False
 
-    for attempt in range(500): 
+    for attempt in range(2000): 
         if direction * (bound - x) <= 0: 
             break
 
@@ -173,8 +174,9 @@ def get_one_endpoint(opt_param_vals, param_num, scan_bnds, bnds,
         change = abs(value - loss)
 
         # Reject excessively large jumps and retry
-        if not gap and change > 2 * target:
-            step *= np.clip(np.sqrt(target / change), 0.1, 0.8)
+        if not gap and change > 2 * target and step > min_step:
+            step = max(min_step, step * np.clip(
+                np.sqrt(target / change), 0.1, 0.8))
             continue
 
         reduced = gap = False
@@ -188,7 +190,7 @@ def get_one_endpoint(opt_param_vals, param_num, scan_bnds, bnds,
             return losses, xs, flags, float(trial), theta_opts
 
         # Adapt step size
-        step *= np.clip(np.sqrt(target / max(change, 1e-12)), 0.5, 2.0)
+        step = max(min_step, step * np.clip(np.sqrt(target / max(change, 1e-12)), 0.5, 2.0))
         theta = theta_new
         loss = value
         x = trial
@@ -294,7 +296,7 @@ def sweep(rid, biomarkers=(0, 1, 2), save=False, inputs=None):
         if save:
             figures_dir.mkdir(parents=True, exist_ok=True)
             fig.savefig(figures_dir / f"{rid}_{name}.pdf")
-            # plt.show()
+            plt.show()
             plt.close(fig)
         else:
             plt.show()
