@@ -15,7 +15,7 @@ import matplotlib.pyplot as plt
 import os
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
-output = Path("Parameters_PET_TRAIN_ICV_analytic.xlsx")
+
 output = Path("Parameters_PET_TRAIN_ICV_analytic_refit.xlsx")
 columns = ["RID", "abeta_lambda", "tau_lambda", "neuro_lambda",
            "A0", "A1", "A2", "T0", "T1", "T2", "N0", "N1", "N2",
@@ -33,7 +33,7 @@ def fit(objective, args, bounds, starts, measurement_errs, rng=None):
     # def loss(x):
     #     value = objective(x, *args)
     #     return value if np.isfinite(value) and value >= 0 else 1e30
-    
+
     def residuals(x):
         if objective is m.para_est_obj_T:
             para_A, data, ages, penalty = args
@@ -55,7 +55,7 @@ def fit(objective, args, bounds, starts, measurement_errs, rng=None):
         idx = np.floor(ages).astype(int)
 
         return np.r_[(y[idx] - data) / sigma, np.sqrt(penalty) * (y[-1] - 1)]
-    
+
     def loss(x):
         r = residuals(x)
         value = np.sum(r**2)
@@ -75,16 +75,16 @@ def fit(objective, args, bounds, starts, measurement_errs, rng=None):
             ]
 
         initials = np.clip(initials, bounds[:, 0], bounds[:, 1])
-        
+
         try:
             initial_loss = loss(initials)
-        
+
             if initial_loss < minloss and initial_loss < 1e30:
                 best = initials.copy()
                 minloss = initial_loss
                 status = "Initial guess retained"
-    
-    
+
+
         # if objective is m.para_est_obj_T:
         #     res = opt.minimize(loss, initials, method="trust-constr",
         #                        bounds=bounds, tol=epsilon,
@@ -95,11 +95,11 @@ def fit(objective, args, bounds, starts, measurement_errs, rng=None):
         #         loss, initials, approx_grad=True,
         #         bounds=bounds, epsilon=epsilon, maxiter=500)
         #     success, message = info["warnflag"] == 0, info["task"]
-        
+
             res = opt.least_squares(residuals, initials, bounds=bounds.T, method="trf", x_scale="jac",
-                ftol=1e-10, xtol=1e-10, gtol=1e-10, max_nfev=500)            
+                ftol=1e-10, xtol=1e-10, gtol=1e-10, max_nfev=500)
             x, success, message = res.x, res.success, res.message
-        
+
         except (ValueError, RuntimeError, FloatingPointError,
                 np.linalg.LinAlgError) as error:
             print(objective.__name__, "failed start:", error, flush=True)
@@ -119,7 +119,8 @@ def fit(objective, args, bounds, starts, measurement_errs, rng=None):
         print(objective.__name__, "best fit has optimizer warning:", status, flush=True)
     return best, minloss
 
-def optimize_subject(rid, subject, measurement_errs, lambdas):
+def optimize_subject(rid, subject, measurement_errs, lambdas, biomarkers=(0, 1, 2), stored=None):
+    """Fit selected biomarkers in A, T, N order. Stored parameters are physical values."""
     abeta_lambda, tau_lambda, neuro_lambda = lambdas
     m.scale = False
     ab, aab = subject["ab"], subject["aab"]
@@ -134,186 +135,193 @@ def optimize_subject(rid, subject, measurement_errs, lambdas):
         if len(values) == 0:
             print(f"RID {rid}: no {name} observations, terminal penalty only", flush=True)
 
-    # The analytical amyloid formula divides by A(0) and is singular at K = 0.
-    bounds_A = bnds[:3].copy()
-    bounds_A[2] = [np.log(1e-30), np.log(0.2)]
+    if 0 in biomarkers:
+        bounds_A = bnds[:3].copy()
+        bounds_A[2] = [np.log(1e-30), np.log(0.2)]
 
-    def objective_A(x, ab, aab, abeta_lambda):
-        params = x.copy()
-        params[2] = np.exp(x[2])
-        return m.para_est_obj_A(params, ab, aab, abeta_lambda)
+        def objective_A(x, ab, aab, abeta_lambda):
+            params = x.copy()
+            params[2] = np.exp(x[2])
+            return m.para_est_obj_A(params, ab, aab, abeta_lambda)
 
-    starts_A = [(1, 0.12, np.log(0.010))]
-    # Additional initializations satisfying A(100) = 1
-    for K in [1.1, 3, 5]:
-        for rate in [0.025, 0.05, 0.1, 0.2]:
-            A0 = K / (1 + (K - 1) * np.exp(100 * rate * K))
-            if 1e-30 <= A0 <= 0.2:
-                starts_A.append((K, rate, np.log(A0)))
-    # Keep the existing +-50% randomized restarts
-    starts_A += [None] * iterations
-    
-    para_A, loss_A = fit(objective_A, (ab, aab, abeta_lambda), bounds_A, starts_A, measurement_errs, rng=random.Random(int(rid)))
-    para_A[2] = np.exp(para_A[2])
-    print(f"RID {rid} para_A: {para_A}, with loss {loss_A}")
-    
-    starts_T = [
-        (0.5, 0.025, 0.05),
-        (1.5, 0.025, 0.05),
-        (0.5, 0.1, 0.1),
-        (0.7, 0.1, 0.3),
-        (1.0, 0.001, 0.2),
-        (0.5, 0.2, 0.5),
-        (1.0, 1e-5, 0.4),
-        (2.0, 0.01, 0.1)
-    ]
-    
-    para_T, loss_T = fit(m.para_est_obj_T, (para_A, pt, apt, tau_lambda), bnds[3:6], starts_T, measurement_errs, rng=random.Random(int(rid)))
-    print(f"RID {rid} para_T: {para_T}, with loss {loss_T}")
-    
+        starts_A = [(1, 0.12, np.log(0.010))]
+        # Additional initializations satisfying A(100) = 1
+        for K in [1.1, 3, 5]:
+            for rate in [0.025, 0.05, 0.1, 0.2]:
+                A0 = K / (1 + (K - 1) * np.exp(100 * rate * K))
+                if 1e-30 <= A0 <= 0.2:
+                    starts_A.append((K, rate, np.log(A0)))
+        # Keep the existing +-50% randomized restarts
+        starts_A += [None] * iterations
+
+        para_A, loss_A = fit(objective_A, (ab, aab, abeta_lambda), bounds_A, starts_A, measurement_errs, rng=random.Random(int(rid)))
+        para_A[2] = np.exp(para_A[2])
+        print(f"RID {rid} para_A: {para_A}, with loss {loss_A}")
+    else:
+        para_A = stored[["A0", "A1", "A2"]].to_numpy(float)
+        loss_A = stored["A_loss"]
+
+    if 1 in biomarkers:
+        starts_T = [
+            (0.5, 0.025, 0.05),
+            (1.5, 0.025, 0.05),
+            (0.5, 0.1, 0.1),
+            (0.7, 0.1, 0.3),
+            (1.0, 0.001, 0.2),
+            (0.5, 0.2, 0.5),
+            (1.0, 1e-5, 0.4),
+            (2.0, 0.01, 0.1)
+        ]
+
+        para_T, loss_T = fit(m.para_est_obj_T, (para_A, pt, apt, tau_lambda), bnds[3:6], starts_T, measurement_errs, rng=random.Random(int(rid)))
+        print(f"RID {rid} para_T: {para_T}, with loss {loss_T}")
+    else:
+        para_T = stored[["T0", "T1", "T2"]].to_numpy(float)
+        if 0 in biomarkers:
+            # Reevaluate fixed tau under the updated amyloid trajectory.
+            _, y = m.plot_para_est_obj_T(para_T, para_A, pt, apt)
+            idx = np.floor(apt).astype(int)
+            loss_T = np.sum(((y[idx] - pt) / measurement_errs[1])**2) + tau_lambda * (y[-1] - 1)**2
+        else:
+            loss_T = stored["T_loss"]
+
     para_AT = np.concatenate((para_A, para_T))
-    starts_N = [
-        (1, 0.025, 0.4),
-        (1, 0.025, 0.2),
-        (1, 0.001, 0.1),
-        (1, 1e-5, 0.3),
-        (1, 1e-8, 0.5),
-        (0.5, 0.1, 0.1),
-        (2, 0.01, 0.05),
-        (3, 0.001, 0.05)
-    ]
-    para_N, loss_N = fit(m.para_est_obj_N, (para_AT, nn, nnt, neuro_lambda), bnds[6:], starts_N, measurement_errs, rng=random.Random(int(rid)))
-    print(f"RID {rid} para_N: {para_N}, with loss {loss_N}")
-    
+    if 2 in biomarkers:
+        starts_N = [
+            (1, 0.025, 0.4),
+            (1, 0.025, 0.2),
+            (1, 0.001, 0.1),
+            (1, 1e-5, 0.3),
+            (1, 1e-8, 0.5),
+            (0.5, 0.1, 0.1),
+            (2, 0.01, 0.05),
+            (3, 0.001, 0.05)
+        ]
+        para_N, loss_N = fit(m.para_est_obj_N, (para_AT, nn, nnt, neuro_lambda), bnds[6:], starts_N, measurement_errs, rng=random.Random(int(rid)))
+        print(f"RID {rid} para_N: {para_N}, with loss {loss_N}")
+    else:
+        # Fixed N parameters, but the fitted upstream T has changed.
+        para_N = stored[["N0", "N1", "N2"]].to_numpy(float)
+        _, y = m.plot_para_est_obj_N(para_N, para_AT, nn, nnt)
+        idx = np.floor(nnt).astype(int)
+        loss_N = np.sum(((y[idx] - nn) / measurement_errs[2])**2) + neuro_lambda * (y[-1] - 1)**2
+
     filename = f"{rid}_fit.pdf"
-    
+
     fig, ax = m.plot_subject_trajectories(subject, para_A, para_T, para_N)
     fig.set_size_inches(4,4)
     for line in ax.get_lines():
         line.set_linewidth(2.5)
         line.set_markersize(14)
-    
+
     ax.set_title(str(rid), fontsize=22)
     ax.set_xlabel("Age (years)", fontsize=20)
     ax.set_ylabel("Normalized biomarker", fontsize=20)
     ax.tick_params(axis="both", labelsize=20)
-    
+
     fig.tight_layout()
     fig.savefig(Path("figures") / "model_fits" / "lambda_more" / filename, format="pdf", dpi=300)
     plt.show()
     plt.close(fig)
-            
+
     return [rid, abeta_lambda, tau_lambda, neuro_lambda, *para_A, *para_T, *para_N, loss_A, loss_T, loss_N, loss_A + loss_T + loss_N, len(ab), len(pt), len(nn)]
 
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--PARALLELIZE", type=str.lower, choices=("true", "false"),
-                        default="false", help="Run subjects in parallel (default: false)")
-    parser.add_argument("--RID_user", "--RID", type=int, nargs="+",
-                        help="Refit these RIDs even if plots exist, without writing Excel files")
+    parser = argparse.ArgumentParser(description="Sequential biomarker fits")
+    parser.add_argument("--PARALLELIZE", type=str.lower, choices=("true","false"), default="false")
+    parser.add_argument("--RID_user", "--RID", type=int, nargs="+", help="Selected RIDs. No Excel write unless --output is given.")
+    parser.add_argument("--BIO_user", type=int, nargs="+", choices=(0,1,2), default=[0,1,2],
+                        help="0 for A, 1 for T, 2 for N, 1 2 for T then N. Default is all three.")
+    parser.add_argument("--N_only_RIDs", type=int, nargs="+", default=[],
+                        help="Extra RIDs requiring N only, alongside --RID_user ... --BIO_user 1 2")
+    parser.add_argument("--train_params", type=Path, default=Path("sheets/Parameters_PET_TRAIN_ICV_analytic.xlsx"))
+    parser.add_argument("--output", type=Path, help="Save the full cohort with requested fits replaced")
     args = parser.parse_args()
-    PARALLELIZE = args.PARALLELIZE == "true"
+    bios = tuple(sorted(set(args.BIO_user)))
+    if bios not in [(0,), (1,), (2,), (1,2), (0,1,2)]:
+        parser.error("Use --BIO_user 0, 1, 2, 1 2, or 0 1 2")
+    if args.N_only_RIDs and (not args.RID_user or bios != (1,2)):
+        parser.error("--N_only_RIDs requires --RID_user and --BIO_user 1 2")
     selected = args.RID_user is not None
+    write = not selected or args.output is not None
+    output = args.output or output
+    if write:
+        if output.resolve() == args.train_params.resolve() or output.suffix.lower() != ".xlsx":
+            parser.error("Choose a separate .xlsx output")
+        output.parent.mkdir(parents=True, exist_ok=True)
 
-    check_path = "sheets/Parameters_PET_TRAIN_ICV_analytic.xlsx"
-    all_data = load_data(training_path=check_path)
+    all_data = load_data(training_path=args.train_params, hyperparams_path=None, subject_params_dir=None)
     subjects = all_data["subjects"]
-    df4 = all_data["df4"].set_index("RID")
-    
-    RIDs = list(dict.fromkeys(args.RID_user if selected else all_data["RID_train"]))
-    
-    figures_dir = Path("figures")
-    (figures_dir / "model_fits" / "lambda_more").mkdir(parents=True, exist_ok=True)
-        
-    # Load previously saved optimization results
-    previous = pd.read_excel(Path(check_path)).set_index("RID") if not selected and output.exists() else None
-    
-    # Calculate rescaled measurement error
-    sigma_A = all_data["sigma_A"]/(all_data["AB_upper"]-all_data["AB_lower"])
-    sigma_T = all_data["sigma_T"]/(all_data["T_upper"]-all_data["T_lower"])
-    sigma_N = all_data["sigma_N"]/(all_data["r_upper"]-all_data["r_lower"])
-    measurement_errs = [sigma_A, sigma_T, sigma_N]
-    
-    rows = []
+    df4 = all_data["df4"].set_index("RID", verify_integrity=True)
+    results = df4.copy()
+    measurement_errs = [all_data["sigma_" + bio] / (all_data[key+"_upper"] - all_data[key+"_lower"])
+                        for bio, key in [("A","AB"), ("T","T"), ("N","r")]]
+    if not np.all(np.isfinite(measurement_errs)) or min(measurement_errs) <= 0:
+        raise ValueError("Invalid measurement errors")
+
+    jobs = dict.fromkeys(args.RID_user or df4.index, bios)
+    for rid in args.N_only_RIDs:
+        jobs.setdefault(rid, (2,))  # T+N takes priority on overlap
+    missing = set(jobs) - (set(df4.index) & set(subjects))
+    if missing:
+        parser.error(f"Missing fits or visits for {sorted(missing)}")
+    folder = Path("figures/model_fits")
+    (folder / "lambda_more").mkdir(parents=True, exist_ok=True)
+    if not selected and bios == (0,1,2) and args.output is None:
+        if output.exists():
+            old = pd.read_excel(output).set_index("RID")
+            results.update(old)
+        for rid in list(jobs):
+            for base in [folder, folder/"lambda_more", folder/"lambda_4000"]:
+                pdf = base / f"{rid}_fit.pdf"
+                if pdf.is_file() and pdf.stat().st_size:
+                    del jobs[rid]
+                    break
+
+    def inputs(rid):
+        row = df4.loc[rid]
+        penalties = row[["abeta_lambda","tau_lambda","neuro_lambda"]].to_numpy(float)
+        if not np.isfinite(penalties).all() or min(penalties) < 0:
+            raise ValueError(f"Invalid penalties for RID {rid}")
+        return rid, subjects[rid], measurement_errs, penalties, jobs[rid], row
+
+    workers = min(len(jobs), int(os.environ.get("SLURM_CPUS_PER_TASK", os.cpu_count() or 1)))
+    parallel = args.PARALLELIZE == "true" and workers > 1
+    pool = ProcessPoolExecutor(max_workers=workers) if parallel else None
     failed = []
-    
-    
-    if PARALLELIZE:
-        n_workers = int(os.environ.get("SLURM_CPUS_PER_TASK", 1))
-
-        with ProcessPoolExecutor(max_workers=n_workers) as executor:
-            futures = {}
-
-            for rid in RIDs:
-                filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
-                filename2 = figures_dir / "model_fits" / "lambda_4000" / f"{rid}_fit.pdf"
-                filename3 = figures_dir / "model_fits" / "lambda_more" / f"{rid}_fit.pdf"
-
-                if not selected and ((filename.is_file() and filename.stat().st_size > 0) or (filename2.is_file() and filename2.stat().st_size > 0) or (filename3.is_file() and filename3.stat().st_size > 0)):
-                    print(f"Skipping RID {rid}", flush=True)
-                    continue
-
-                lambdas = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
-                print(f"RID {rid} lambdas: {lambdas}")
-                future = executor.submit(optimize_subject, rid, subjects[rid], measurement_errs, lambdas)
-                futures[future] = rid
-
-            for i, future in enumerate(as_completed(futures), 1):
-                rid = futures[future]
-
-                try:
-                    row = future.result()
-                    print(f"[{i}/{len(futures)}] Completed RID {rid}", flush=True)
-
-                except Exception as error:
-                    print(f"RID {rid} failed: {error}", flush=True)
-                    failed.append(rid)
-                    continue
-
-                if selected:
-                    continue
-                rows.append(row)
-                results = pd.DataFrame(rows, columns=columns).set_index("RID")
-
-                if previous is not None:
-                    results = results.combine_first(previous)
-
-                temp = output.with_suffix(".tmp.xlsx")
-                results.reindex(RIDs).to_excel(temp, columns=columns[1:])
-                temp.replace(output)
-                
-    else:
-        for i, rid in enumerate(RIDs, 1):
-            np.random.seed(42)
-            print(f"[{i}/{len(RIDs)}] RID {rid}", flush=True)
-            filename = figures_dir / "model_fits" / f"{rid}_fit.pdf"
-        
-            # Skip previously fitted subjects
-            if not selected and filename.is_file() and filename.stat().st_size > 0:
-                print(f"[{i}/{len(RIDs)}] Skipping RID {rid}", flush=True)
-                continue
-        
+    try:
+        if pool:
+            futures = {pool.submit(optimize_subject, *inputs(rid)): rid for rid in jobs}
+            tasks = ((futures[f], f) for f in as_completed(futures))
+        else:
+            tasks = ((rid, None) for rid in jobs)
+        for i, (rid, future) in enumerate(tasks, 1):
             try:
-                lambdas = df4.loc[rid, ["abeta_lambda", "tau_lambda", "neuro_lambda"]].to_numpy(dtype=float)
-                print(f"RID {rid} lambdas: {lambdas}")
-                row = optimize_subject(rid, subjects[rid], measurement_errs, lambdas)
-            except (KeyError, ValueError, RuntimeError, FloatingPointError) as error:
-                print(f"RID {rid} failed: {error}", flush=True)
+                row = future.result() if future else optimize_subject(*inputs(rid))
+                values = dict(zip(columns, row))
+                if not np.isfinite(row).all():
+                    raise ValueError("Nonfinite fit")
+            except Exception as exc:
                 failed.append(rid)
-                row = [rid] + [np.nan] * (len(columns) - 1)
-        
-            if selected:
+                print(f"RID {rid} failed: {exc}", flush=True)
                 continue
-            rows.append(row)
-
-            results = pd.DataFrame(rows, columns=columns).set_index("RID")
-
-            if previous is not None:
-                results = results.combine_first(previous)
-
-            temp = output.with_suffix(".tmp.xlsx")
-            results.reindex(RIDs).to_excel(temp, columns=columns[1:])
-            temp.replace(output)
-
-    if not selected:
-        print("Saved", output, flush=True)
+            # Update only fitted parameters and affected losses.
+            keys = ["Tot"] + [b + "_loss" for b in "ATN"[min(jobs[rid]):]]
+            for j in jobs[rid]:
+                bio = "ATN"[j]
+                keys.extend([bio+"0", bio+"1", bio+"2", "num_"+bio])
+            for key in keys:
+                results.at[rid,key] = values[key]
+            print(f"[{i}/{len(jobs)}] RID {rid} completed {jobs[rid]}", flush=True)
+            if write:
+                tmp = output.with_suffix(".tmp.xlsx")
+                results.to_excel(tmp)
+                tmp.replace(output)
+    finally:
+        if pool:
+            pool.shutdown(wait=True)
+    if failed:
+        raise RuntimeError(f"Partial results only. Failed RIDs: {failed}")
+    if write and jobs:
+        print("Saved", output.resolve(), flush=True)
