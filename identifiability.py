@@ -26,7 +26,7 @@ output = Path("sheets/Identifiability_results.xlsx")
 id_cols = [f"id_{i}" for i in range(9)]
 BIO_user = [0, 1, 2]
 save = True
-training_path = "sheets/Parameters_PET_TRAIN_ICV_analytic.xlsx"
+training_path = "sheets/Parameters_PET_TRAIN_ICV_reopt.xlsx"
 use_overrides = True
 figures_dir = Path("figures/profiles")
 
@@ -339,7 +339,7 @@ if __name__ == "__main__":
     elif args.RID_user is not None or len(BIO_user) < 3:
         output = output.with_name("Identifiability_results_subset.xlsx")
     if output.suffix.lower() != ".xlsx" or output.resolve() in (
-            training_path.resolve(), Path("sheets/Identifiability_Hyperparams_analytic.xlsx").resolve()):
+            training_path.resolve(), Path("sheets/Identifiability_Hyperparams_reopt.xlsx").resolve()):
         parser.error("Choose a separate .xlsx results file")
     output.parent.mkdir(parents=True, exist_ok=True)
 
