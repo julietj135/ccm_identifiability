@@ -32,6 +32,9 @@ columns = ["RID", "abeta_lambda", "tau_lambda", "neuro_lambda",
 bnds = np.array(((0, 10), (0, 1), (0, .2),
                  (0, 10), (0, 1), (0, 1),
                  (0, 10), (0, 1), (0, 1)))
+bnds = np.array(((0, 10), (0, 1), (1e-30, .2),
+                 (0, 10), (1e-20, 1), (0, 1),  
+                 (0, 10), (1e-20, 1), (0, 1)))
 # abeta_lambda, tau_lambda, neuro_lambda = 1000, 1000, 1000
 iterations = 20
 
@@ -295,7 +298,7 @@ if __name__ == "__main__":
     if missing:
         parser.error(f"Missing fits or visits for {sorted(missing)}")
     folder = Path("figures/model_fits")
-    (folder / "lambda_more").mkdir(parents=True, exist_ok=True)
+    (folder).mkdir(parents=True, exist_ok=True)
     if not selected and bios == (0,1,2) and args.output is None:
         if output.exists():
             old = pd.read_excel(output).set_index("RID")

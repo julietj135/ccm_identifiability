@@ -32,9 +32,12 @@ use_overrides = True
 figures_dir = Path("figures/profiles")
 
 # Original optimization bounds
-bnds = np.array([[[1e-10, 10.], [0., 1.], [1e-30, .2]],
+bnds = np.array([[[0., 10.], [0., 1.], [1e-30, .2]],
                  [[0., 10.],    [0., 1.], [0., 1.]],
                  [[0., 10.],    [0., 1.], [0., 1.]]])
+bnds = np.array(((0, 10), (0, 1), (1e-30, .2),
+                 (0, 10), (1e-30, 1), (0, 1),  
+                 (0, 10), (1e-30, 1), (0, 1)))
 # Extended profile likelihood scanning bounds
 scan_bnds = np.array([[0., 10.], [1e-100, 10.], [1e-100, .2],
                       [0., 10.], [1e-100, 10.], [1e-100, 10.],
