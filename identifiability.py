@@ -77,7 +77,7 @@ def profile(x, residuals, theta_num, theta_init, lb, ub,
     # Use the same scaling as optimize.py only when T1 or N1 is free
     transform = log_scale and not amyloid and theta_num != 1
     if transform:
-        c = 1e-30
+        c = 1e-100
         j = list(np.flatnonzero(free)).index(1)
         for values in (start, lower, upper):
             values[j] = np.log1p(values[j] / c)
