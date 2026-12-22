@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
+"""Posterior distribution sampling
+
 Created on Wed Dec 18 14:38:17 2024
-
 @author: julietjiang
+Edited/reorganized by ChatGPT
 """
 
-'''
-Posterior distribution sampling
-'''
 
 ############ LOADING MODULES AND FUNCTIONS
 

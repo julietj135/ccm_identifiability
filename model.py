@@ -1,4 +1,11 @@
-"""ADNI model with analytical amyloid and numerical tau and neurodegeneration."""
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""ADNI model with analytical amyloid and numerical tau and neurodegeneration.
+
+Created on Wed Dec 18 14:38:17 2024
+@author: julietjiang
+Edited/reorganized by ChatGPT
+"""
 
 import math
 

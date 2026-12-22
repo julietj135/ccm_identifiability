@@ -4,6 +4,7 @@
 
 Created on Wed Dec 18 14:38:17 2024
 @author: julietjiang
+Edited/reorganized by ChatGPT
 """
 
 import argparse
@@ -26,7 +27,7 @@ output = Path("sheets/Identifiability_results.xlsx")
 id_cols = [f"id_{i}" for i in range(9)]
 BIO_user = [0, 1, 2]
 save = True
-training_path = "sheets/Parameters_PET_TRAIN_ICV_reopt.xlsx"
+training_path = "sheets/Parameters_PET_TRAIN_ICV_analytic.xlsx"
 use_overrides = True
 figures_dir = Path("figures/profiles")
 
@@ -41,7 +42,7 @@ scan_bnds = np.array([[0., 10.], [1e-100, 10.], [1e-100, .2],
 
 solver_options = dict(method="trf", x_scale="jac", ftol=1e-10, xtol=1e-10, gtol=1e-10, max_nfev=500)
 # Use the original tolerances first. Only retry unsuccessful fits at 1e-8.
-retry_options = dict(solver_options, ftol=1e-7, xtol=1e-7, gtol=1e-7, max_nfev=500)
+retry_options = dict(solver_options, ftol=1e-7, xtol=1e-7, gtol=1e-7, max_nfev=2000)
 solvers = (m.plot_para_est_obj_A, m.plot_para_est_obj_T, m.plot_para_est_obj_N)
 observations = (("ab", "aab"), ("pt", "apt"), ("nn", "nnt"))
 
@@ -63,8 +64,8 @@ defaults = pd.Series(np.r_[scan_bnds.ravel(), steps.ravel()], index=scan_cols + 
 
 
 def profile(x, residuals, theta_num, theta_init, lb, ub,
-            amyloid=False, options=None):
-    """Fix x in physical units. Only a free initial amyloid is optimized in log units."""
+            amyloid=False, options=None, log_scale=False):
+    """Fix x in physical units. Transform only free parameters"""
     free = np.arange(3) != theta_num
     theta = np.array(theta_init, dtype=float, copy=True)
     theta[theta_num] = x
@@ -73,10 +74,23 @@ def profile(x, residuals, theta_num, theta_init, lb, ub,
     if log_A0:  # index 2 is always the last free coordinate here
         start[-1], lower[-1], upper[-1] = np.log([start[-1], lower[-1], upper[-1]])
 
-    def residuals_rest(rest):
+    # Use the same scaling as optimize.py only when T1 or N1 is free
+    transform = log_scale and not amyloid and theta_num != 1
+    if transform:
+        c = 1e-30
+        j = list(np.flatnonzero(free)).index(1)
+        for values in (start, lower, upper):
+            values[j] = np.log1p(values[j] / c)
+
+    def unpack(rest):
         theta[free] = rest
         if log_A0:
             theta[2] = np.exp(rest[-1])
+        if transform:
+            theta[1] = np.clip(c * np.expm1(rest[j]), lb[1], ub[1])
+
+    def residuals_rest(rest):
+        unpack(rest)  # Evaluate in physical units 
         return residuals(theta)
 
     try:
@@ -85,14 +99,12 @@ def profile(x, residuals, theta_num, theta_init, lb, ub,
             FloatingPointError, np.linalg.LinAlgError) as error:
         return np.nan, theta, {"warnflag": 1, "task": str(error)}
 
-    theta[free] = res.x
-    if log_A0:
-        theta[2] = np.exp(res.x[-1])
+    unpack(res.x)  # Keep physical values for warm starts
     return 2 * res.cost, theta, {"warnflag": int(not res.success), "task": res.message}
 
 
 def get_one_endpoint(opt_param_vals, param_num, scan_bnds, bnds,
-                     step_num, loss_crit, residuals, amyloid, log_bools):
+                     step_num, loss_crit, residuals, amyloid, log_bools, log_scale=False):
     """Sweep outwards, warm-starting from the last conditional optimum."""
 
     lo, hi = scan_bnds[param_num]
@@ -116,7 +128,7 @@ def get_one_endpoint(opt_param_vals, param_num, scan_bnds, bnds,
     reduced = False
     gap = False
 
-    for attempt in range(500): 
+    for attempt in range(2000): 
         if direction * (bound - x) <= 0: 
             break
 
@@ -136,7 +148,8 @@ def get_one_endpoint(opt_param_vals, param_num, scan_bnds, bnds,
                 theta_opts.append(theta.copy())
             break
 
-        value, theta_new, info = profile(trial, residuals, param_num, theta, bnds[:, 0], bnds[:, 1], amyloid)
+        # Apply logarithmic scaling to the coupling parameter when it is free to be optimized
+        value, theta_new, info = profile(trial, residuals, param_num, theta, bnds[:, 0], bnds[:, 1], amyloid, log_scale=log_scale)  
 
         # Retry with relaxed tolerances
         if info["warnflag"] or not np.isfinite(value):
@@ -146,7 +159,7 @@ def get_one_endpoint(opt_param_vals, param_num, scan_bnds, bnds,
 
             seed = theta_new if (np.isfinite(value) and np.isfinite(theta_new).all()) else opt_param_vals
 
-            value, theta_new, info = profile(trial, residuals, param_num, seed, bnds[:, 0], bnds[:, 1], amyloid, options=retry_options)
+            value, theta_new, info = profile(trial, residuals, param_num, seed, bnds[:, 0], bnds[:, 1], amyloid, options=retry_options, log_scale=log_scale)  
 
         # If still unsuccessful, halve the step
         if info["warnflag"] or not np.isfinite(value):
@@ -226,7 +239,7 @@ def plot_profile(curves, loss_crit, names, title):
     fig.tight_layout(pad=1.5)
     return fig
 
-def sweep(rid, biomarkers=(0, 1, 2), save=False, inputs=None):
+def sweep(rid, biomarkers=(0, 1, 2), save=False, inputs=None, log_scale=False):
     # Explicit inputs also work with workers started by spawn on macOS.
     if inputs is None:
         inputs = (subjects[rid], table.loc[rid], measurement_errs, use_overrides)
@@ -269,7 +282,7 @@ def sweep(rid, biomarkers=(0, 1, 2), save=False, inputs=None):
         for i in range(3):
             if not scans[i, 0] <= fitted[i] <= scans[i, 1]:
                 raise ValueError(f"{title}: parameter {i} outside scan bounds.")
-            sides = [get_one_endpoint(fitted, i, scans, bounds, sign * int(counts[bio, i]), critical, residuals, bio == 0, log_bools[bio]) for sign in (-1, 1)]
+            sides = [get_one_endpoint(fitted, i, scans, bounds, sign * int(counts[bio, i]), critical, residuals, bio == 0, log_bools[bio], log_scale) for sign in (-1, 1)]  # Both directions (!)
             left, right = sides
             curve = {}
             for k, key, center in [(0, "loss", baseline), (1, "x", fitted[i]), (2, "flags", 0), (4, "theta", fitted)]:
@@ -327,6 +340,8 @@ if __name__ == "__main__":
     parser.add_argument("--train_params", type=Path, default=training_path)
     parser.add_argument("--shared", action="store_true", help="Use shared scan settings")
     parser.add_argument("--output", type=Path, help="New results workbook path")
+    # Optional log scaling for T1 and N1
+    parser.add_argument("--log_scale", type=str.lower, choices=("true", "false"), default="false")
     args = parser.parse_args()
 
     PARALLELIZE = args.PARALLELIZE == "true"
@@ -339,7 +354,7 @@ if __name__ == "__main__":
     elif args.RID_user is not None or len(BIO_user) < 3:
         output = output.with_name("Identifiability_results_subset.xlsx")
     if output.suffix.lower() != ".xlsx" or output.resolve() in (
-            training_path.resolve(), Path("sheets/Identifiability_Hyperparams_reopt.xlsx").resolve()):
+            training_path.resolve(), Path("sheets/Identifiability_Hyperparams_analytic.xlsx").resolve()):
         parser.error("Choose a separate .xlsx results file")
     output.parent.mkdir(parents=True, exist_ok=True)
 
@@ -376,7 +391,7 @@ if __name__ == "__main__":
             for rid in RID_user:
                 obs = {key: subjects[rid][key] for pair in observations for key in pair}
                 inputs = (obs, table.loc[rid], measurement_errs, use_overrides)
-                future = pool.submit(sweep, rid, BIO_user, save, inputs)
+                future = pool.submit(sweep, rid, BIO_user, save, inputs, args.log_scale == "true")  # Parallel 
                 futures[future] = rid
             tasks = ((futures[f], f) for f in as_completed(futures))
         else:
@@ -384,7 +399,7 @@ if __name__ == "__main__":
 
         for i, (rid, future) in enumerate(tasks, 1):
             try:
-                results[rid] = future.result() if future else sweep(rid, BIO_user, save)
+                results[rid] = future.result() if future else sweep(rid, BIO_user, save, log_scale=args.log_scale == "true")  # Serial 
                 for bio, curves in results[rid].items():
                     for j, curve in enumerate(curves):
                         flag = curve["identifiable"]

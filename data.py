@@ -1,4 +1,12 @@
-"""Retrieve observations, fitted parameters and identifiability metadata."""
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Retrieve observations, fitted parameters and identifiability metadata.
+
+Created on Wed Dec 18 14:38:17 2024
+@author: julietjiang
+Edited/reorganized by ChatGPT
+"""
+
 
 from pathlib import Path
 

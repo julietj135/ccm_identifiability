@@ -1,4 +1,12 @@
-"""Optimizes all biomarker parameters for all subjects according to the ADBC model"""
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Optimizes all biomarker parameters for all subjects according to the ADBC model
+
+Created on Wed Dec 18 14:38:17 2024
+@author: julietjiang
+Edited/reorganized by ChatGPT
+"""
+
 
 import argparse
 import random
@@ -28,13 +36,27 @@ bnds = np.array(((0, 10), (0, 1), (0, .2),
 iterations = 20
 
 
-def fit(objective, args, bounds, starts, measurement_errs, rng=None):
+def fit(objective, args, bounds, starts, measurement_errs, rng=None, log_scale=False):
+    # Change only the optimizer coordinates for T1 and N1, keeping zero feasible
+    transform = log_scale and objective in (m.para_est_obj_T, m.para_est_obj_N)
+    c = 1e-30
+    if transform:
+        bounds = bounds.copy()
+        bounds[1] = np.log1p(bounds[1] / c)
+
+    def physical(x):
+        if transform:
+            x = x.copy()
+            x[1] = np.clip(c * np.expm1(x[1]), 0., 1.)
+        return x
+
     # model.py returns -1 for a failed integration. Never minimize that value.
     # def loss(x):
     #     value = objective(x, *args)
     #     return value if np.isfinite(value) and value >= 0 else 1e30
 
     def residuals(x):
+        x = physical(x)  # Model always receives physical coupling values
         if objective is m.para_est_obj_T:
             para_A, data, ages, penalty = args
             _, y = m.plot_para_est_obj_T(x, para_A, data, ages)
@@ -74,6 +96,10 @@ def fit(objective, args, bounds, starts, measurement_errs, rng=None):
                 center[2] + np.log(rng.uniform(0.5, 1.5))
             ]
 
+        # Convert the original physical starting values
+        if transform:
+            initials = np.array(initials, dtype=float, copy=True)
+            initials[1] = np.log1p(initials[1] / c)
         initials = np.clip(initials, bounds[:, 0], bounds[:, 1])
 
         try:
@@ -117,9 +143,9 @@ def fit(objective, args, bounds, starts, measurement_errs, rng=None):
         raise RuntimeError(f"No valid fit for {objective.__name__}")
     if status is not None:
         print(objective.__name__, "best fit has optimizer warning:", status, flush=True)
-    return best, minloss
+    return physical(best), minloss  # Return physical parameters
 
-def optimize_subject(rid, subject, measurement_errs, lambdas, biomarkers=(0, 1, 2), stored=None):
+def optimize_subject(rid, subject, measurement_errs, lambdas, biomarkers=(0, 1, 2), stored=None, log_scale=False):
     """Fit selected biomarkers in A, T, N order. Stored parameters are physical values."""
     abeta_lambda, tau_lambda, neuro_lambda = lambdas
     m.scale = False
@@ -173,7 +199,7 @@ def optimize_subject(rid, subject, measurement_errs, lambdas, biomarkers=(0, 1, 
             (2.0, 0.01, 0.1)
         ]
 
-        para_T, loss_T = fit(m.para_est_obj_T, (para_A, pt, apt, tau_lambda), bnds[3:6], starts_T, measurement_errs, rng=random.Random(int(rid)))
+        para_T, loss_T = fit(m.para_est_obj_T, (para_A, pt, apt, tau_lambda), bnds[3:6], starts_T, measurement_errs, rng=random.Random(int(rid)), log_scale=log_scale)  
         print(f"RID {rid} para_T: {para_T}, with loss {loss_T}")
     else:
         para_T = stored[["T0", "T1", "T2"]].to_numpy(float)
@@ -197,7 +223,7 @@ def optimize_subject(rid, subject, measurement_errs, lambdas, biomarkers=(0, 1, 
             (2, 0.01, 0.05),
             (3, 0.001, 0.05)
         ]
-        para_N, loss_N = fit(m.para_est_obj_N, (para_AT, nn, nnt, neuro_lambda), bnds[6:], starts_N, measurement_errs, rng=random.Random(int(rid)))
+        para_N, loss_N = fit(m.para_est_obj_N, (para_AT, nn, nnt, neuro_lambda), bnds[6:], starts_N, measurement_errs, rng=random.Random(int(rid)), log_scale=log_scale) 
         print(f"RID {rid} para_N: {para_N}, with loss {loss_N}")
     else:
         # Fixed N parameters, but the fitted upstream T has changed.
@@ -237,6 +263,8 @@ if __name__ == "__main__":
                         help="Extra RIDs requiring N only, alongside --RID_user ... --BIO_user 1 2")
     parser.add_argument("--train_params", type=Path, default=Path("sheets/Parameters_PET_TRAIN_ICV_analytic.xlsx"))
     parser.add_argument("--output", type=Path, help="Save the full cohort with requested fits replaced")
+    # Optional log scaling for T1 and N1
+    parser.add_argument("--log_scale", type=str.lower, choices=("true", "false"), default="false")
     args = parser.parse_args()
     bios = tuple(sorted(set(args.BIO_user)))
     if bios not in [(0,), (1,), (2,), (1,2), (0,1,2)]:
@@ -284,7 +312,7 @@ if __name__ == "__main__":
         penalties = row[["abeta_lambda","tau_lambda","neuro_lambda"]].to_numpy(float)
         if not np.isfinite(penalties).all() or min(penalties) < 0:
             raise ValueError(f"Invalid penalties for RID {rid}")
-        return rid, subjects[rid], measurement_errs, penalties, jobs[rid], row
+        return rid, subjects[rid], measurement_errs, penalties, jobs[rid], row, args.log_scale == "true"  
 
     workers = min(len(jobs), int(os.environ.get("SLURM_CPUS_PER_TASK", os.cpu_count() or 1)))
     parallel = args.PARALLELIZE == "true" and workers > 1
