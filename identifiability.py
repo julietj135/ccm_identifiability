@@ -41,7 +41,7 @@ scan_bnds = np.array([[0., 10.], [1e-100, 10.], [1e-100, .2],
 
 solver_options = dict(method="trf", x_scale="jac", ftol=1e-10, xtol=1e-10, gtol=1e-10, max_nfev=500)
 # Use the original tolerances first. Only retry unsuccessful fits at 1e-8.
-retry_options = dict(solver_options, ftol=1e-7, xtol=1e-7, gtol=1e-7, max_nfev=2000)
+retry_options = dict(solver_options, ftol=1e-7, xtol=1e-7, gtol=1e-7, max_nfev=500)
 solvers = (m.plot_para_est_obj_A, m.plot_para_est_obj_T, m.plot_para_est_obj_N)
 observations = (("ab", "aab"), ("pt", "apt"), ("nn", "nnt"))
 
@@ -116,7 +116,7 @@ def get_one_endpoint(opt_param_vals, param_num, scan_bnds, bnds,
     reduced = False
     gap = False
 
-    for attempt in range(2000): 
+    for attempt in range(500): 
         if direction * (bound - x) <= 0: 
             break
 
