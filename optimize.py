@@ -246,7 +246,7 @@ def optimize_subject(rid, subject, measurement_errs, lambdas, biomarkers=(0, 1, 
     ax.tick_params(axis="both", labelsize=20)
 
     fig.tight_layout()
-    fig.savefig(Path("figures") / "model_fits" / "lambda_more" / filename, format="pdf", dpi=300)
+    fig.savefig(Path("figures") / "model_fits" / filename, format="pdf", dpi=300)
     plt.show()
     plt.close(fig)
 
