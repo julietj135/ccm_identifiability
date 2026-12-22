@@ -39,7 +39,7 @@ iterations = 20
 def fit(objective, args, bounds, starts, measurement_errs, rng=None, log_scale=False):
     # Change only the optimizer coordinates for T1 and N1, keeping zero feasible
     transform = log_scale and objective in (m.para_est_obj_T, m.para_est_obj_N)
-    c = 1e-30
+    c = 1e-100
     if transform:
         bounds = bounds.copy()
         bounds[1] = np.log1p(bounds[1] / c)
